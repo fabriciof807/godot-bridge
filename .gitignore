@@ -1,0 +1,14 @@
+# Rust build artifacts
+/server/target/
+
+# Godot 4 cache & local editor directories
+.godot/
+/export_templates/
+/feature_profiles/
+/script_templates/
+/text_editor_themes/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.tmp

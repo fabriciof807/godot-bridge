@@ -1,0 +1,126 @@
+# Godot 4 Live Bridge MCP
+
+A lightweight, real-time **Model Context Protocol (MCP)** bridge between AI coding agents and a **live Godot 4 Editor** + **running debug game instance**.
+
+Instead of spawning `godot --headless` or editing `.tscn` files blindly on disk, `godot-bridge` connects directly to the open Godot 4.2+ Editor over a local WebSocket (`127.0.0.1:6080`) and forwards runtime commands over Godot's native `EngineDebugger` channel.
+
+---
+
+## Architecture
+
+1. **Thin MCP Proxy (`server/`):** Single Rust binary (`godot-bridge-mcp`) communicating via `stdio` JSON-RPC 2.0 (NDJSON) and lazily connecting to the Godot Editor via WebSocket. Starts cleanly even when Godot is closed.
+2. **Godot `EditorPlugin` (`addons/godot_bridge/`):** Hosts a localhost-only `TCPServer` + `WebSocketPeer` on `127.0.0.1:6080`, mutates scenes atomically through `EditorUndoRedoManager` (preserving `Ctrl+Z`), and forwards `runtime.*` commands via `EditorDebuggerPlugin`.
+3. **Runtime Probe (`addons/godot_bridge/runtime/`):** Debug-only Autoload (`GodotBridgeProbe`) guarded by `OS.is_debug_build() and EngineDebugger.is_active()` for UI tree inspection, synthetic input injection, live `Expression` evaluation, viewport screenshots, and incremental log collection.
+
+---
+
+## Requirements
+
+- **Godot Engine:** 4.2 or newer (4.2 / 4.3 / 4.4 / 4.5+)
+- **Rust toolchain:** `cargo` and `rustc` (to build `godot-bridge-mcp`)
+
+---
+
+## Installation
+
+### 1. Build the MCP Proxy Binary
+
+```bash
+cargo build --release --manifest-path server/Cargo.toml
+```
+
+This produces a single standalone binary at:
+
+```text
+server/target/release/godot-bridge-mcp
+```
+
+Optionally, copy it somewhere on your `PATH` (for example `~/.local/bin/godot-bridge-mcp`).
+
+### 2. Install the Addon in Your Godot 4 Project
+
+Copy the `addons/godot_bridge` directory into your Godot project's `addons/` folder:
+
+```bash
+cp -r addons/godot_bridge /path/to/your-godot-project/addons/
+```
+
+### 3. Enable the Plugin in Godot
+
+1. Open your project in the **Godot 4 Editor**.
+2. Go to **Project → Project Settings → Plugins**.
+3. Find **Godot Bridge** and set **Status** to **Enable**.
+
+When enabled, the plugin:
+- Starts a local WebSocket server bound strictly to `127.0.0.1:6080`.
+- Registers the `GodotBridgeProbe` autoload (`res://addons/godot_bridge/runtime/runtime_probe.gd`), which is active only in debug sessions attached to the editor debugger.
+
+---
+
+## Connecting to Your MCP Client
+
+Add `godot-bridge-mcp` as a `stdio` MCP server in your client configuration (e.g., Claude Desktop, Cursor, Antigravity, or any MCP-compatible client):
+
+```json
+{
+  "mcpServers": {
+    "godot-bridge": {
+      "command": "/absolute/path/to/godot-bridge/server/target/release/godot-bridge-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+### Environment Variables (Optional)
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `GODOT_BRIDGE_URL` | *(unset)* | Full WebSocket URL override (e.g. `ws://127.0.0.1:6080`). |
+| `GODOT_BRIDGE_HOST` | `127.0.0.1` | Host used when `GODOT_BRIDGE_URL` is not set. |
+| `GODOT_BRIDGE_PORT` | `6080` | Port used when `GODOT_BRIDGE_URL` is not set. |
+| `GODOT_BRIDGE_TIMEOUT_MS` | `15000` | Request timeout in milliseconds. |
+
+---
+
+## Usage Workflow
+
+1. Open your Godot project in the editor with the **Godot Bridge** plugin enabled.
+2. Call `godot_status` from your agent to verify connectivity, Godot version, and the currently open scene.
+3. Inspect or edit the open scene with `editor_scene_tree`, `editor_mutate_scene`, and `editor_scene_file` (every mutation batch is recorded as a single `Ctrl+Z` action).
+4. Launch the game with `editor_run` (`{"action": "play_main"}`), wait for the `bridge:ready` handshake, then inspect UI controls (`runtime_ui_tree`), inject input (`runtime_input`), assert state (`runtime_eval`), check logs (`runtime_logs`), or capture a framebuffer PNG (`runtime_screenshot`).
+
+---
+
+## Available MCP Tools (10)
+
+| Tool | Wire Command | Description |
+| :--- | :--- | :--- |
+| `godot_status` | `godot.status` | Checks editor connectivity, Godot version, project name, active scene, dirty flag, and runtime state. |
+| `editor_scene_tree` | `editor.scene_tree` | Returns a compact scene hierarchy (`root_path`, `max_depth`, `include_props`) from the open editor scene. |
+| `editor_mutate_scene` | `editor.mutate_scene` | Applies an atomic batch of scene mutations (`add_node`, `remove_node`, `set_property`, `reparent_node`, `rename_node`) via `EditorUndoRedoManager`, with optional `save`. |
+| `editor_scene_file` | `editor.scene_file` | Opens, saves, saves as, or lists open scenes in the editor (`open`, `save`, `save_as`, `list_open`). |
+| `editor_run` | `editor.run` | Starts (`play_main`, `play_scene`) or stops (`stop`) the game in the editor, awaiting `bridge:ready`. |
+| `runtime_ui_tree` | `runtime.ui_tree` | Lists `Control` nodes in the running game with viewport `[x, y, w, h]` rects, text, focus, disabled state, and values (`include_hidden`, `max_nodes`, `text_filter`). |
+| `runtime_screenshot` | `runtime.screenshot` | Captures a post-draw viewport PNG (`RenderingServer.frame_post_draw`) with optional `region` and `max_width`, returning MCP `image/png` content when `include_image` is true. |
+| `runtime_input` | `runtime.input` | Synthesizes real input steps (`click`, `move`, `drag`, `key`, `type_text`, `action`) via `Input.parse_input_event()`, resolving `node_path` targets automatically. |
+| `runtime_eval` | `runtime.eval` | Reads node properties or evaluates a GDScript `Expression` on a live node, with optional `assert_eq` / `assert_truthy` checks. |
+| `runtime_logs` | `runtime.logs` | Incrementally fetches runtime logs (`since_id`, `levels`, `limit`, `clear`) from a bounded ring buffer. |
+
+---
+
+## Running Tests
+
+Run the Rust proxy integration tests (uses a mocked WebSocket server):
+
+```bash
+cargo test --manifest-path server/Cargo.toml
+```
+
+A minimal Godot 4 fixture project is included under `tests/fixtures/` for manual and end-to-end testing in the Godot editor.
+
+---
+
+## License
+
+Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) for details.

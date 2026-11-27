@@ -1,0 +1,369 @@
+use crate::ws_client::BridgeError;
+use base64::Engine;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::future::Future;
+use std::pin::Pin;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum ContentBlock {
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
+}
+
+pub type PostProcessFuture =
+    Pin<Box<dyn Future<Output = Result<Vec<ContentBlock>, BridgeError>> + Send>>;
+
+pub type PostProcessFn = fn(&Value, Value) -> PostProcessFuture;
+
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub input_schema: Value,
+    pub wire_cmd: &'static str,
+    pub post_process: Option<PostProcessFn>,
+}
+
+pub struct ToolRegistry {
+    tools: Vec<ToolSpec>,
+}
+
+impl Default for ToolRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ToolRegistry {
+    pub fn new() -> Self {
+        Self {
+            tools: vec![
+                ToolSpec {
+                    name: "godot_status",
+                    description: "Checks connectivity with the live Godot editor, open scene, unsaved changes, and running game state.",
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": false
+                    }),
+                    wire_cmd: "godot.status",
+                    post_process: None,
+                },
+                ToolSpec {
+                    name: "editor_scene_tree",
+                    description: "Returns a compact hierarchical tree of the currently edited scene in the Godot editor.",
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "root_path": {
+                                "type": "string",
+                                "description": "Relative path from edited scene root (default: '.')"
+                            },
+                            "max_depth": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 16,
+                                "description": "Maximum tree depth (default: 4, max: 16)"
+                            },
+                            "include_props": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Explicit list of properties to include per node"
+                            }
+                        }
+                    }),
+                    wire_cmd: "editor.scene_tree",
+                    post_process: None,
+                },
+                ToolSpec {
+                    name: "editor_mutate_scene",
+                    description: "Applies an atomic batch of scene mutations in the editor using EditorUndoRedoManager (single Ctrl+Z).",
+                    input_schema: json!({
+                        "type": "object",
+                        "required": ["ops"],
+                        "properties": {
+                            "action_name": {
+                                "type": "string",
+                                "description": "Label shown in Godot Undo/Redo history (default: 'MCP: Mutate Scene')"
+                            },
+                            "save": {
+                                "type": "boolean",
+                                "description": "Save scene to disk after commit_action() succeeds (default: false)"
+                            },
+                            "ops": {
+                                "type": "array",
+                                "minItems": 1,
+                                "description": "Ordered mutation operations: add_node, remove_node, set_property, reparent_node, rename_node",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["op"],
+                                    "properties": {
+                                        "op": {
+                                            "type": "string",
+                                            "enum": ["add_node", "remove_node", "set_property", "reparent_node", "rename_node"]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }),
+                    wire_cmd: "editor.mutate_scene",
+                    post_process: None,
+                },
+                ToolSpec {
+                    name: "editor_scene_file",
+                    description: "Opens, saves, or lists open scenes in the Godot editor.",
+                    input_schema: json!({
+                        "type": "object",
+                        "required": ["action"],
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": ["open", "save", "save_as", "list_open"]
+                            },
+                            "path": {
+                                "type": "string",
+                                "description": "Scene path (e.g. 'res://scenes/menu.tscn'), required for 'open' and 'save_as'"
+                            }
+                        }
+                    }),
+                    wire_cmd: "editor.scene_file",
+                    post_process: None,
+                },
+                ToolSpec {
+                    name: "editor_run",
+                    description: "Starts the main scene or a specific scene in the editor, or stops the running game instance.",
+                    input_schema: json!({
+                        "type": "object",
+                        "required": ["action"],
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": ["play_main", "play_scene", "stop"]
+                            },
+                            "scene_path": {
+                                "type": "string",
+                                "description": "Scene path, required when action is 'play_scene'"
+                            },
+                            "wait_ready_ms": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Max ms to wait for RuntimeProbe bridge:ready handshake (default: 3000)"
+                            }
+                        }
+                    }),
+                    wire_cmd: "editor.run",
+                    post_process: None,
+                },
+                ToolSpec {
+                    name: "runtime_ui_tree",
+                    description: "Returns a token-efficient structural view of Control nodes in the running game with screen coordinates.",
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "root_path": {
+                                "type": "string",
+                                "description": "Runtime root node path (default: '/root')"
+                            },
+                            "include_hidden": {
+                                "type": "boolean",
+                                "description": "Include hidden or zero-area controls (default: false)"
+                            },
+                            "max_nodes": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "description": "Maximum number of Control nodes returned (default: 150)"
+                            },
+                            "text_filter": {
+                                "type": "string",
+                                "description": "Case-insensitive substring filter on node name or text"
+                            }
+                        }
+                    }),
+                    wire_cmd: "runtime.ui_tree",
+                    post_process: None,
+                },
+                ToolSpec {
+                    name: "runtime_screenshot",
+                    description: "Captures a PNG screenshot directly from the running viewport framebuffer.",
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "max_width": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Proportionally resize if width exceeds limit; 0 disables resizing (default: 1280)"
+                            },
+                            "region": {
+                                "type": "array",
+                                "items": { "type": "integer" },
+                                "minItems": 4,
+                                "maxItems": 4,
+                                "description": "Crop rectangle [x, y, w, h] before resizing"
+                            },
+                            "include_image": {
+                                "type": "boolean",
+                                "description": "Include base64 PNG ImageContent block in MCP response (default: true)"
+                            }
+                        }
+                    }),
+                    wire_cmd: "runtime.screenshot",
+                    post_process: Some(post_process_screenshot),
+                },
+                ToolSpec {
+                    name: "runtime_input",
+                    description: "Synthesizes real input events (click, move, drag, key, type_text, action) in the running game.",
+                    input_schema: json!({
+                        "type": "object",
+                        "required": ["steps"],
+                        "properties": {
+                            "steps": {
+                                "type": "array",
+                                "minItems": 1,
+                                "description": "Sequence of input steps executed in order",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["type"],
+                                    "properties": {
+                                        "type": {
+                                            "type": "string",
+                                            "enum": ["click", "move", "drag", "key", "type_text", "action"]
+                                        }
+                                    }
+                                }
+                            },
+                            "wait_frames": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Frames to wait after executing steps (default: 2)"
+                            }
+                        }
+                    }),
+                    wire_cmd: "runtime.input",
+                    post_process: None,
+                },
+                ToolSpec {
+                    name: "runtime_eval",
+                    description: "Reads properties or evaluates a GDScript Expression on a live node with optional assertions.",
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "node_path": {
+                                "type": "string",
+                                "description": "Target node path (default: '/root')"
+                            },
+                            "expr": {
+                                "type": "string",
+                                "description": "GDScript Expression to evaluate on the target node"
+                            },
+                            "properties": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "List of node properties to read directly"
+                            },
+                            "assert_eq": {
+                                "description": "Expected value to compare against expr or single property result"
+                            },
+                            "assert_truthy": {
+                                "type": "boolean",
+                                "description": "Assert that the evaluated result is truthy"
+                            }
+                        }
+                    }),
+                    wire_cmd: "runtime.eval",
+                    post_process: None,
+                },
+                ToolSpec {
+                    name: "runtime_logs",
+                    description: "Retrieves runtime logs, warnings, and errors incrementally using a since_id cursor.",
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "since_id": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Return only entries with id > since_id (default: 0)"
+                            },
+                            "levels": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string",
+                                    "enum": ["info", "warn", "error"]
+                                },
+                                "description": "Filter by log level"
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 200,
+                                "description": "Maximum entries to return (default: 50, max: 200)"
+                            },
+                            "clear": {
+                                "type": "boolean",
+                                "description": "Clear log buffer after reading (default: false)"
+                            }
+                        }
+                    }),
+                    wire_cmd: "runtime.logs",
+                    post_process: None,
+                },
+            ],
+        }
+    }
+
+    pub fn list(&self) -> &[ToolSpec] {
+        &self.tools
+    }
+
+    pub fn get(&self, name: &str) -> Option<&ToolSpec> {
+        self.tools.iter().find(|t| t.name == name)
+    }
+}
+
+fn post_process_screenshot(args: &Value, result: Value) -> PostProcessFuture {
+    let include_image = args
+        .get("include_image")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    Box::pin(async move {
+        let text = serde_json::to_string(&result).map_err(|e| {
+            BridgeError::internal(format!("Failed to serialize screenshot result: {e}"), None)
+        })?;
+        let mut blocks = vec![ContentBlock::Text { text }];
+
+        if include_image {
+            let path = result
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    BridgeError::internal(
+                        "runtime_screenshot response missing 'path' field",
+                        Some(result.clone()),
+                    )
+                })?;
+
+            let png_bytes = tokio::fs::read(path).await.map_err(|e| {
+                BridgeError::internal(
+                    format!("Failed to read screenshot file '{path}': {e}"),
+                    Some(json!({ "path": path })),
+                )
+            })?;
+
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+            blocks.push(ContentBlock::Image {
+                data: encoded,
+                mime_type: "image/png".to_string(),
+            });
+        }
+
+        Ok(blocks)
+    })
+}

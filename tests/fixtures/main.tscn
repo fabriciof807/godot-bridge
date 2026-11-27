@@ -1,0 +1,39 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://main.gd" id="1_main"]
+
+[node name="Main" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_main")
+
+[node name="UI" type="VBoxContainer" parent="."]
+layout_mode = 0
+offset_left = 40.0
+offset_top = 40.0
+offset_right = 440.0
+offset_bottom = 260.0
+theme_override_constants/separation = 12
+
+[node name="StatusLabel" type="Label" parent="UI"]
+layout_mode = 2
+text = "Ready"
+
+[node name="InputField" type="LineEdit" parent="UI"]
+custom_minimum_size = Vector2(0, 36)
+layout_mode = 2
+placeholder_text = "Type here..."
+
+[node name="SubmitButton" type="Button" parent="UI"]
+custom_minimum_size = Vector2(0, 36)
+layout_mode = 2
+text = "Submit"
+
+[node name="HiddenLabel" type="Label" parent="UI"]
+visible = false
+layout_mode = 2
+text = "Hidden"

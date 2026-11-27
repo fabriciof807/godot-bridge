@@ -134,6 +134,7 @@ func _register_commands() -> void:
 	_registry.register("editor.mutate_scene", _cmd_editor_mutate_scene)
 	_registry.register("editor.scene_file", _cmd_editor_scene_file)
 	_registry.register("editor.run", _cmd_editor_run)
+	_registry.register("editor.eval", _cmd_editor_eval)
 
 
 # ---------------------------------------------------------------------------
@@ -442,8 +443,16 @@ func _validate_mutate_op(
 					new_node.free()
 					return _op_err("INVALID_PARAMS", "'props' must be an object at op[%d]." % idx)
 				var raw_props: Dictionary = op["props"]
+				if raw_props.has("script"):
+					var script_dec := VariantCodecScript.decode_for_property(new_node, "script", raw_props["script"])
+					if not bool(script_dec["ok"]):
+						new_node.free()
+						return _op_err("INVALID_PARAMS", "op[%d] %s" % [idx, script_dec["error"]], {"property": "script"})
+					decoded_props["script"] = script_dec["value"]
 				for prop_key in raw_props.keys():
 					var prop_name := str(prop_key)
+					if prop_name == "script":
+						continue
 					var dec := VariantCodecScript.decode_for_property(new_node, prop_name, raw_props[prop_key])
 					if not bool(dec["ok"]):
 						new_node.free()
@@ -579,10 +588,68 @@ func _op_err(code: String, message: String, details: Dictionary = {}) -> Diction
 # editor.scene_file
 # ---------------------------------------------------------------------------
 func _cmd_editor_scene_file(params: Dictionary, respond: Callable) -> void:
-	var action := str(params.get("action", ""))
+	var action := str(params.get("action", params.get("op", "")))
 	var path := str(params.get("path", ""))
 
 	match action:
+		"new":
+			if path.is_empty() or not path.begins_with("res://") or not (path.ends_with(".tscn") or path.ends_with(".scn")):
+				respond.call(false, {
+					"code": "INVALID_PARAMS",
+					"message": "'path' must be a non-empty 'res://' path ending in '.tscn' or '.scn' for action 'new'.",
+				})
+				return
+			var root_type := str(params.get("root_type", "Node3D"))
+			if root_type.is_empty():
+				root_type = "Node3D"
+			var root_name := str(params.get("root_name", "Main"))
+			if root_name.is_empty():
+				root_name = "Main"
+			if not ClassDB.class_exists(root_type) or not ClassDB.can_instantiate(root_type) or not ClassDB.is_parent_class(root_type, "Node"):
+				respond.call(false, {
+					"code": "INVALID_PARAMS",
+					"message": "Invalid or non-instantiable Node type '%s' for 'root_type'." % root_type,
+					"details": {"root_type": root_type},
+				})
+				return
+			var dir_err := DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(path.get_base_dir()))
+			if dir_err != OK:
+				respond.call(false, {
+					"code": "INTERNAL_ERROR",
+					"message": "Failed to create directory for '%s' (error %d)." % [path, dir_err],
+				})
+				return
+			var root_node := ClassDB.instantiate(root_type) as Node
+			if root_node == null:
+				respond.call(false, {
+					"code": "INTERNAL_ERROR",
+					"message": "Failed to instantiate root node of type '%s'." % root_type,
+				})
+				return
+			root_node.name = root_name
+			var packed := PackedScene.new()
+			var pack_err := packed.pack(root_node)
+			root_node.free()
+			if pack_err != OK:
+				respond.call(false, {
+					"code": "INTERNAL_ERROR",
+					"message": "Failed to pack new scene (error %d)." % pack_err,
+				})
+				return
+			var save_err := ResourceSaver.save(packed, path)
+			if save_err != OK:
+				respond.call(false, {
+					"code": "INTERNAL_ERROR",
+					"message": "Failed to save new scene to '%s' (error %d)." % [path, save_err],
+				})
+				return
+			var fs := EditorInterface.get_resource_filesystem()
+			if fs != null:
+				if fs.has_method("update_file"):
+					fs.update_file(path)
+				fs.scan()
+			EditorInterface.open_scene_from_path(path)
+			respond.call(true, _build_scene_file_result(true))
 		"list_open":
 			respond.call(true, _build_scene_file_result(false))
 		"open":
@@ -615,7 +682,7 @@ func _cmd_editor_scene_file(params: Dictionary, respond: Callable) -> void:
 		_:
 			respond.call(false, {
 				"code": "INVALID_PARAMS",
-				"message": "Invalid action '%s'. Expected 'open', 'save', 'save_as', or 'list_open'." % action,
+				"message": "Invalid action '%s'. Expected 'new', 'open', 'save', 'save_as', or 'list_open'." % action,
 			})
 
 
@@ -681,3 +748,109 @@ func _await_bridge_ready(wait_ready_ms: int, respond: Callable) -> void:
 			result["viewport"] = payload["viewport"]
 		respond.call(true, result)
 	)
+
+
+# ---------------------------------------------------------------------------
+# editor.eval
+# ---------------------------------------------------------------------------
+func _cmd_editor_eval(params: Dictionary, respond: Callable) -> void:
+	var raw_code: Variant = params.get("code", params.get("expr", null))
+	if typeof(raw_code) != TYPE_STRING or String(raw_code).strip_edges().is_empty():
+		respond.call(false, {
+			"code": "INVALID_PARAMS",
+			"message": "'code' (or 'expr') must be a non-empty GDScript string.",
+		})
+		return
+
+	var code_str := String(raw_code).replace("\r\n", "\n").replace("\r", "\n")
+	var read_only := bool(params.get("read_only", false))
+	var trimmed := code_str.strip_edges()
+
+	var body := ""
+	if _is_single_expression(trimmed):
+		body = "\treturn " + trimmed + "\n"
+	else:
+		for line in code_str.split("\n"):
+			body += "\t" + line + "\n"
+
+	var src := "@tool\nextends RefCounted\n\nfunc _eval(editor, root):\n" + body
+	var script := GDScript.new()
+	script.source_code = src
+	var err := script.reload()
+	if err != OK:
+		respond.call(false, {
+			"code": "EVAL_ERROR",
+			"message": "Failed to compile editor GDScript (error %d)." % err,
+			"details": {"code": code_str},
+		})
+		return
+
+	var runner: RefCounted = script.new()
+	var out: Variant = await runner._eval(EditorInterface, EditorInterface.get_edited_scene_root())
+
+	var marked_unsaved := false
+	var current_root := EditorInterface.get_edited_scene_root()
+	if not read_only and current_root != null:
+		EditorInterface.mark_scene_as_unsaved()
+		marked_unsaved = true
+
+	respond.call(true, {
+		"value": VariantCodecScript.encode(out),
+		"marked_unsaved": marked_unsaved,
+	})
+
+
+func _is_single_expression(trimmed: String) -> bool:
+	if trimmed.contains("\n"):
+		return false
+
+	var first_word := ""
+	for i in range(trimmed.length()):
+		var ch := trimmed[i]
+		if (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_":
+			first_word += ch
+		else:
+			break
+
+	if first_word in ["return", "var", "const", "if", "for", "while", "match", "pass", "break", "continue"]:
+		return false
+
+	var depth := 0
+	var in_quote := ""
+	var i := 0
+	var n := trimmed.length()
+	while i < n:
+		var ch := trimmed[i]
+		if not in_quote.is_empty():
+			if ch == "\\":
+				i += 2
+				continue
+			if ch == in_quote:
+				in_quote = ""
+			i += 1
+			continue
+
+		if ch == "#":
+			break
+		if ch == "\"" or ch == "'":
+			in_quote = ch
+		elif ch == "(" or ch == "[" or ch == "{":
+			depth += 1
+		elif ch == ")" or ch == "]" or ch == "}":
+			depth = maxi(0, depth - 1)
+		elif depth == 0:
+			if ch == ";":
+				return false
+			if ch == "=":
+				var prev_ch := trimmed[i - 1] if i > 0 else ""
+				var next_ch := trimmed[i + 1] if i + 1 < n else ""
+				if next_ch == "=":
+					i += 2
+					continue
+				if prev_ch in ["!", "<", ">", "="]:
+					i += 1
+					continue
+				return false
+		i += 1
+
+	return true

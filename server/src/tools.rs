@@ -84,7 +84,7 @@ impl ToolRegistry {
                 },
                 ToolSpec {
                     name: "editor_mutate_scene",
-                    description: "Applies an atomic batch of scene mutations in the editor using EditorUndoRedoManager (single Ctrl+Z).",
+                    description: "Applies an atomic batch of scene mutations in the editor using EditorUndoRedoManager (single Ctrl+Z). Resource properties accept 'res://...' / 'uid://...' strings, {\"$res\": \"res://...\"}, or inline {\"$new\": \"BoxMesh\", \"props\": {...}}.",
                     input_schema: json!({
                         "type": "object",
                         "required": ["ops"],
@@ -100,7 +100,7 @@ impl ToolRegistry {
                             "ops": {
                                 "type": "array",
                                 "minItems": 1,
-                                "description": "Ordered mutation operations: add_node, remove_node, set_property, reparent_node, rename_node",
+                                "description": "Ordered mutation operations: add_node, remove_node, set_property, reparent_node, rename_node. Resource values support 'res://'/'uid://' strings, {'$res': 'res://...'}, and inline {'$new': 'BoxMesh', 'props': {...}}.",
                                 "items": {
                                     "type": "object",
                                     "required": ["op"],
@@ -119,18 +119,26 @@ impl ToolRegistry {
                 },
                 ToolSpec {
                     name: "editor_scene_file",
-                    description: "Opens, saves, or lists open scenes in the Godot editor.",
+                    description: "Creates, opens, saves, or lists open scenes in the Godot editor.",
                     input_schema: json!({
                         "type": "object",
                         "required": ["action"],
                         "properties": {
                             "action": {
                                 "type": "string",
-                                "enum": ["open", "save", "save_as", "list_open"]
+                                "enum": ["new", "open", "save", "save_as", "list_open"]
                             },
                             "path": {
                                 "type": "string",
-                                "description": "Scene path (e.g. 'res://scenes/menu.tscn'), required for 'open' and 'save_as'"
+                                "description": "Scene path (e.g. 'res://scenes/main.tscn'), required for 'new', 'open', and 'save_as'"
+                            },
+                            "root_type": {
+                                "type": "string",
+                                "description": "Root node class for 'new' action (default: 'Node3D')"
+                            },
+                            "root_name": {
+                                "type": "string",
+                                "description": "Root node name for 'new' action (default: 'Main')"
                             }
                         }
                     }),
@@ -163,14 +171,45 @@ impl ToolRegistry {
                     post_process: None,
                 },
                 ToolSpec {
+                    name: "editor_eval",
+                    description: "Evaluates a GDScript expression or short block inside the live EditorPlugin context with editor (EditorInterface) and root (edited scene root) injected.",
+                    input_schema: json!({
+                        "type": "object",
+                        "required": ["code"],
+                        "properties": {
+                            "code": {
+                                "type": "string",
+                                "description": "GDScript expression or short block to execute in editor context"
+                            },
+                            "read_only": {
+                                "type": "boolean",
+                                "description": "Skip EditorInterface.mark_scene_as_unsaved() after execution (default: false)"
+                            }
+                        }
+                    }),
+                    wire_cmd: "editor.eval",
+                    post_process: None,
+                },
+                ToolSpec {
                     name: "runtime_ui_tree",
-                    description: "Returns a token-efficient structural view of Control nodes in the running game with screen coordinates.",
+                    description: "Returns a token-efficient structural view of Control nodes (or Node3D/Node2D/Control with mode='all') in the running game.",
                     input_schema: json!({
                         "type": "object",
                         "properties": {
                             "root_path": {
                                 "type": "string",
                                 "description": "Runtime root node path (default: '/root')"
+                            },
+                            "mode": {
+                                "type": "string",
+                                "enum": ["ui", "all"],
+                                "description": "'ui' for Control nodes (default), 'all' for Node3D/Node2D/Control with global_position"
+                            },
+                            "max_depth": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 32,
+                                "description": "Maximum traversal depth (default: 8 in 'all' mode)"
                             },
                             "include_hidden": {
                                 "type": "boolean",
@@ -179,7 +218,7 @@ impl ToolRegistry {
                             "max_nodes": {
                                 "type": "integer",
                                 "minimum": 1,
-                                "description": "Maximum number of Control nodes returned (default: 150)"
+                                "description": "Maximum number of nodes returned (default: 150)"
                             },
                             "text_filter": {
                                 "type": "string",
@@ -266,7 +305,7 @@ impl ToolRegistry {
                             "properties": {
                                 "type": "array",
                                 "items": { "type": "string" },
-                                "description": "List of node properties to read directly"
+                                "description": "List of node properties to read directly; zero-argument Callable methods (such as is_on_floor) are automatically invoked"
                             },
                             "assert_eq": {
                                 "description": "Expected value to compare against expr or single property result"

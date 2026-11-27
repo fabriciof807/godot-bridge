@@ -251,14 +251,16 @@ func _handle_eval(params: Dictionary, respond: Callable) -> void:
 	if raw_props is Array:
 		var prop_names := raw_props as Array
 		var props_out: Dictionary = {}
+		var last_pval: Variant = null
 		for p in prop_names:
 			var pname := str(p)
-			var pval: Variant = target_node.get(pname)
+			var pval: Variant = _read_node_property(target_node, pname)
 			props_out[pname] = VariantCodecScript.encode(pval)
+			last_pval = pval
 		result["props"] = props_out
 		if prop_names.size() == 1:
 			var single_name := str(prop_names[0])
-			raw_value = target_node.get(single_name)
+			raw_value = last_pval
 			encoded_value = props_out[single_name]
 			has_value = true
 
@@ -318,6 +320,26 @@ func _handle_eval(params: Dictionary, respond: Callable) -> void:
 		}
 
 	respond.call(true, result)
+
+
+func _read_node_property(target: Object, prop_name: String) -> Variant:
+	var val: Variant = target.get(prop_name)
+	if val is Callable:
+		var c := val as Callable
+		if c.is_valid() and _callable_has_no_required_args(target, prop_name, c):
+			val = c.call()
+	return val
+
+
+func _callable_has_no_required_args(target: Object, prop_name: String, c: Callable) -> bool:
+	for m in target.get_method_list():
+		if str(m.get("name", "")) == prop_name:
+			var args_arr: Array = m.get("args", [])
+			var default_arr: Array = m.get("default_args", [])
+			return (args_arr.size() - default_arr.size()) <= 0
+	if c.get_argument_count() == 0:
+		return true
+	return false
 
 
 func _values_equal(expected: Variant, actual: Variant) -> bool:

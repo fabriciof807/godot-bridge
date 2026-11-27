@@ -9,8 +9,8 @@ Instead of spawning `godot --headless` or editing `.tscn` files blindly on disk,
 ## Architecture
 
 1. **Thin MCP Proxy (`server/`):** Single Rust binary (`godot-bridge-mcp`) communicating via `stdio` JSON-RPC 2.0 (NDJSON) and lazily connecting to the Godot Editor via WebSocket. Starts cleanly even when Godot is closed.
-2. **Godot `EditorPlugin` (`addons/godot_bridge/`):** Hosts a localhost-only `TCPServer` + `WebSocketPeer` on `127.0.0.1:6080`, mutates scenes atomically through `EditorUndoRedoManager` (preserving `Ctrl+Z`), and forwards `runtime.*` commands via `EditorDebuggerPlugin`.
-3. **Runtime Probe (`addons/godot_bridge/runtime/`):** Debug-only Autoload (`GodotBridgeProbe`) guarded by `OS.is_debug_build() and EngineDebugger.is_active()` for UI tree inspection, synthetic input injection, live `Expression` evaluation, viewport screenshots, and incremental log collection.
+2. **Godot `EditorPlugin` (`addons/godot_bridge/`):** Hosts a localhost-only `TCPServer` + `WebSocketPeer` on `127.0.0.1:6080`, creates and mutates scenes atomically through `EditorUndoRedoManager` (preserving `Ctrl+Z`, with inline/path `Resource` authoring via `$new`, `$res`, `res://...`, and `uid://...`), provides an `editor_eval` GDScript escape hatch, and forwards `runtime.*` commands via `EditorDebuggerPlugin`.
+3. **Runtime Probe (`addons/godot_bridge/runtime/`):** Debug-only Autoload (`GodotBridgeProbe`) guarded by `OS.is_debug_build() and EngineDebugger.is_active()` for UI and 3D/2D spatial node inspection (`mode: "all"`), synthetic input injection, live `Expression` evaluation and zero-argument `Callable` method invocation, viewport screenshots, and incremental log collection.
 
 ---
 
@@ -87,25 +87,109 @@ Add `godot-bridge-mcp` as a `stdio` MCP server in your client configuration (e.g
 
 1. Open your Godot project in the editor with the **Godot Bridge** plugin enabled.
 2. Call `godot_status` from your agent to verify connectivity, Godot version, and the currently open scene.
-3. Inspect or edit the open scene with `editor_scene_tree`, `editor_mutate_scene`, and `editor_scene_file` (every mutation batch is recorded as a single `Ctrl+Z` action).
-4. Launch the game with `editor_run` (`{"action": "play_main"}`), wait for the `bridge:ready` handshake, then inspect UI controls (`runtime_ui_tree`), inject input (`runtime_input`), assert state (`runtime_eval`), check logs (`runtime_logs`), or capture a framebuffer PNG (`runtime_screenshot`).
+3. Create scenes from scratch with `editor_scene_file` (`new`), or inspect and edit the open scene with `editor_scene_tree`, `editor_mutate_scene` (supporting inline/path `Resource` values via `$new`, `$res`, `"res://..."`, and `"uid://..."`), and the `editor_eval` escape hatch (every mutation batch is recorded as a single `Ctrl+Z` action).
+4. Launch the game with `editor_run` (`{"action": "play_main"}`), wait for the `bridge:ready` handshake, then inspect UI controls or 3D/2D nodes (`runtime_ui_tree` with `mode: "ui"` or `"all"`), inject input (`runtime_input`), assert state or invoke zero-argument `Callable` methods (`runtime_eval`), check logs (`runtime_logs`), or capture a framebuffer PNG (`runtime_screenshot`).
 
 ---
 
-## Available MCP Tools (10)
+## Available MCP Tools (11)
 
 | Tool | Wire Command | Description |
 | :--- | :--- | :--- |
 | `godot_status` | `godot.status` | Checks editor connectivity, Godot version, project name, active scene, dirty flag, and runtime state. |
 | `editor_scene_tree` | `editor.scene_tree` | Returns a compact scene hierarchy (`root_path`, `max_depth`, `include_props`) from the open editor scene. |
-| `editor_mutate_scene` | `editor.mutate_scene` | Applies an atomic batch of scene mutations (`add_node`, `remove_node`, `set_property`, `reparent_node`, `rename_node`) via `EditorUndoRedoManager`, with optional `save`. |
-| `editor_scene_file` | `editor.scene_file` | Opens, saves, saves as, or lists open scenes in the editor (`open`, `save`, `save_as`, `list_open`). |
+| `editor_mutate_scene` | `editor.mutate_scene` | Applies an atomic batch of scene mutations (`add_node`, `remove_node`, `set_property`, `reparent_node`, `rename_node`) via `EditorUndoRedoManager`, with optional `save`. Supports Resource values via `"res://..."` / `"uid://..."` strings, `{"$res": "res://..."}`, or inline `{"$new": "BoxMesh", "props": {...}}` (via `variant_codec.gd`). |
+| `editor_scene_file` | `editor.scene_file` | Creates (`new` with optional `root_type`, `root_name`), opens (`open`), saves (`save`, `save_as`), or lists open scenes (`list_open`) in the editor. |
 | `editor_run` | `editor.run` | Starts (`play_main`, `play_scene`) or stops (`stop`) the game in the editor, awaiting `bridge:ready`. |
-| `runtime_ui_tree` | `runtime.ui_tree` | Lists `Control` nodes in the running game with viewport `[x, y, w, h]` rects, text, focus, disabled state, and values (`include_hidden`, `max_nodes`, `text_filter`). |
+| `editor_eval` | `editor.eval` | Evaluates a GDScript expression or short block in the live `EditorPlugin` context with `editor` (`EditorInterface`) and `root` (edited scene root) injected (`read_only` skips `mark_scene_as_unsaved()`). |
+| `runtime_ui_tree` | `runtime.ui_tree` | Lists `Control` nodes (`mode: "ui"`, default) with viewport `[x, y, w, h]` rects, text, focus, disabled state, and values, or `Node3D`/`Node2D`/`Control` nodes with `global_position` (`mode: "all"`, `max_depth`). |
 | `runtime_screenshot` | `runtime.screenshot` | Captures a post-draw viewport PNG (`RenderingServer.frame_post_draw`) with optional `region` and `max_width`, returning MCP `image/png` content when `include_image` is true. |
 | `runtime_input` | `runtime.input` | Synthesizes real input steps (`click`, `move`, `drag`, `key`, `type_text`, `action`) via `Input.parse_input_event()`, resolving `node_path` targets automatically. |
-| `runtime_eval` | `runtime.eval` | Reads node properties or evaluates a GDScript `Expression` on a live node, with optional `assert_eq` / `assert_truthy` checks. |
+| `runtime_eval` | `runtime.eval` | Reads node properties (automatically invoking zero-argument `Callable` methods such as `is_on_floor`) or evaluates a GDScript `Expression` on a live node, with optional `assert_eq` / `assert_truthy` checks. |
 | `runtime_logs` | `runtime.logs` | Incrementally fetches runtime logs (`since_id`, `levels`, `limit`, `clear`) from a bounded ring buffer. |
+
+---
+
+## v1.1 Examples (3D Scenes, Inline Resources & Eval)
+
+### Create a New 3D Scene (`editor_scene_file`)
+
+```json
+{
+  "action": "new",
+  "path": "res://scenes/main.tscn",
+  "root_type": "Node3D",
+  "root_name": "Main"
+}
+```
+
+### Add 3D Nodes with Inline & Path Resources (`editor_mutate_scene`)
+
+```json
+{
+  "ops": [
+    {
+      "op": "add_node",
+      "parent": ".",
+      "type": "MeshInstance3D",
+      "name": "FloorMesh",
+      "props": {
+        "mesh": {
+          "$new": "BoxMesh",
+          "props": {
+            "size": [4.0, 1.0, 4.0],
+            "material": {
+              "$new": "StandardMaterial3D",
+              "props": { "albedo_color": "#4b8bbe" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "op": "add_node",
+      "parent": ".",
+      "type": "CollisionShape3D",
+      "name": "FloorCollider",
+      "props": {
+        "shape": { "$new": "BoxShape3D", "props": { "size": [4.0, 1.0, 4.0] } }
+      }
+    },
+    {
+      "op": "set_property",
+      "node": "FloorMesh",
+      "property": "material_override",
+      "value": { "$res": "res://materials/floor.tres" }
+    }
+  ],
+  "save": true
+}
+```
+
+### Editor GDScript Escape Hatch (`editor_eval`)
+
+```json
+{
+  "code": "return root.get_child_count()",
+  "read_only": true
+}
+```
+
+### 3D/2D Runtime Inspection & Zero-Arg Method Calls (`runtime_ui_tree`, `runtime_eval`)
+
+```json
+{
+  "mode": "all",
+  "max_depth": 6
+}
+```
+
+```json
+{
+  "node_path": "Player",
+  "properties": ["is_on_floor"]
+}
+```
 
 ---
 

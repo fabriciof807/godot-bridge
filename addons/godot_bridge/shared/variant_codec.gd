@@ -69,13 +69,25 @@ static func get_property_type(obj: Object, prop_name: String) -> int:
 	return -1
 
 
+static func get_property_info(obj: Object, prop_name: String) -> Dictionary:
+	if obj == null:
+		return {}
+	for prop in obj.get_property_list():
+		if prop.get("name", "") == prop_name:
+			return prop
+	return {}
+
+
 static func decode_for_property(obj: Object, prop_name: String, raw_value: Variant) -> Dictionary:
-	var prop_type := get_property_type(obj, prop_name)
-	if prop_type == -1:
+	var info := get_property_info(obj, prop_name)
+	if info.is_empty():
 		return {
 			"ok": false,
-			"error": "Property '%s' does not exist on %s" % [prop_name, obj.get_class()],
+			"error": "Property '%s' does not exist on %s" % [prop_name, obj.get_class() if obj != null else "null"],
 		}
+	var prop_type := int(info.get("type", TYPE_NIL))
+	if prop_type == TYPE_OBJECT:
+		return _decode_object(raw_value, info)
 	return decode_typed(prop_type, raw_value)
 
 
@@ -121,8 +133,122 @@ static func decode_typed(target_type: int, raw_value: Variant) -> Dictionary:
 			return _decode_rect2(raw_value, true)
 		TYPE_COLOR:
 			return _decode_color(raw_value)
+		TYPE_OBJECT:
+			return _decode_object(raw_value, {})
 		_:
 			return {"ok": true, "value": raw_value}
+
+
+static func _decode_object(raw_value: Variant, prop_info: Dictionary = {}) -> Dictionary:
+	if raw_value == null:
+		return {"ok": true, "value": null}
+
+	if typeof(raw_value) == TYPE_OBJECT:
+		var obj_val: Object = raw_value
+		var check := _validate_object_type(obj_val, prop_info)
+		if not bool(check["ok"]):
+			return check
+		return {"ok": true, "value": obj_val}
+
+	if typeof(raw_value) == TYPE_STRING:
+		var s := String(raw_value)
+		if s.begins_with("res://") or s.begins_with("uid://"):
+			return _load_resource_path(s, prop_info)
+		return {
+			"ok": false,
+			"error": "Expected a Resource path ('res://' or 'uid://') or object descriptor, got '%s'" % s,
+		}
+
+	if typeof(raw_value) == TYPE_DICTIONARY:
+		var d: Dictionary = raw_value
+		if d.has("$res"):
+			if typeof(d["$res"]) != TYPE_STRING:
+				return {"ok": false, "error": "'$res' must be a resource path string"}
+			var res_path := String(d["$res"])
+			if not (res_path.begins_with("res://") or res_path.begins_with("uid://")):
+				return {
+					"ok": false,
+					"error": "'$res' path must start with 'res://' or 'uid://', got '%s'" % res_path,
+				}
+			return _load_resource_path(res_path, prop_info)
+
+		if d.has("$new"):
+			var type_name := str(d.get("$new", ""))
+			if type_name.is_empty() or not ClassDB.class_exists(type_name) or not ClassDB.can_instantiate(type_name) or not ClassDB.is_parent_class(type_name, "Resource"):
+				return {
+					"ok": false,
+					"error": "Invalid or non-instantiable Resource type '%s' for '$new'" % type_name,
+				}
+			var inst := ClassDB.instantiate(type_name) as Resource
+			if inst == null:
+				return {
+					"ok": false,
+					"error": "Failed to instantiate Resource type '%s'" % type_name,
+				}
+			if d.has("props"):
+				if typeof(d["props"]) != TYPE_DICTIONARY:
+					return {"ok": false, "error": "'%s' '$new.props' must be a dictionary" % type_name}
+				var props: Dictionary = d["props"]
+				if props.has("script"):
+					var script_dec := decode_for_property(inst, "script", props["script"])
+					if not bool(script_dec["ok"]):
+						return {"ok": false, "error": "%s.script: %s" % [type_name, script_dec["error"]]}
+					inst.set("script", script_dec["value"])
+				for k in props.keys():
+					var prop_k := str(k)
+					if prop_k == "script":
+						continue
+					var sub_dec := decode_for_property(inst, prop_k, props[k])
+					if not bool(sub_dec["ok"]):
+						return {"ok": false, "error": "%s.%s: %s" % [type_name, prop_k, sub_dec["error"]]}
+					inst.set(prop_k, sub_dec["value"])
+			var inst_check := _validate_object_type(inst, prop_info)
+			if not bool(inst_check["ok"]):
+				return inst_check
+			return {"ok": true, "value": inst}
+
+		return {"ok": false, "error": "Object descriptor dictionary must contain '$res' or '$new'"}
+
+	return {
+		"ok": false,
+		"error": "Expected null, Resource path, or object descriptor, got %s" % type_string(typeof(raw_value)),
+	}
+
+
+static func _load_resource_path(path: String, prop_info: Dictionary) -> Dictionary:
+	if path.begins_with("res://") and not ResourceLoader.exists(path):
+		return {"ok": false, "error": "Resource not found: '%s'" % path}
+	var res := ResourceLoader.load(path)
+	if res == null:
+		return {"ok": false, "error": "Failed to load resource: '%s'" % path}
+	var check := _validate_object_type(res, prop_info)
+	if not bool(check["ok"]):
+		return check
+	return {"ok": true, "value": res}
+
+
+static func _validate_object_type(res_obj: Object, prop_info: Dictionary) -> Dictionary:
+	var cls_field := str(prop_info.get("class_name", ""))
+	if cls_field.is_empty() and int(prop_info.get("hint", 0)) == PROPERTY_HINT_RESOURCE_TYPE:
+		cls_field = str(prop_info.get("hint_string", ""))
+	if not cls_field.is_empty():
+		var valid_classes: Array[String] = []
+		for part in cls_field.split(","):
+			var c := part.strip_edges()
+			if not c.is_empty() and ClassDB.class_exists(c):
+				valid_classes.append(c)
+		if not valid_classes.is_empty():
+			var matched := false
+			for c in valid_classes:
+				if res_obj.is_class(c) or ClassDB.is_parent_class(res_obj.get_class(), c):
+					matched = true
+					break
+			if not matched:
+				return {
+					"ok": false,
+					"error": "Resource of type '%s' is not compatible with expected '%s'" % [res_obj.get_class(), cls_field],
+				}
+	return {"ok": true}
 
 
 static func _is_num(v: Variant) -> bool:

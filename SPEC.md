@@ -19,7 +19,7 @@ O **Godot 4 Live Bridge** substitui fluxos tradicionais baseados em `godot --hea
    - O núcleo de transporte (JSON-RPC `stdio` ↔ WebSocket local ↔ `EngineDebugger`) é pequeno, agnóstico ao domínio e desacoplado dos comandos.
    - Todos os comandos são despachados via **Registry Pattern**: adicionar uma nova tool no futuro exige apenas registrar a definição da tool no proxy MCP e o handler correspondente em GDScript, sem tocar na camada de rede ou framing.
 3. **Economia de Contexto (Surface Mínima):**
-   - Expor exatamente **10 tools MCP** atômicas e bem tipadas (dentro da janela de 8–12).
+   - Expor **11 tools MCP** atômicas e bem tipadas (dentro da janela de 8–12).
    - Payloads JSON compactos: campos vazios, nulos ou valores padrão triviais são omitidos; retângulos usam tuplas inteiras `[x, y, w, h]`; árvores possuem `max_depth` e filtros; capturas de imagem em pixels são sob demanda.
 
 ---
@@ -106,7 +106,7 @@ sequenceDiagram
 
     Note over Agent,Proxy: Inicialização (funciona mesmo com Godot fechada)
     Agent->>Proxy: JSON-RPC initialize / tools/list
-    Proxy-->>Agent: Lista das 10 tools + schemas
+    Proxy-->>Agent: Lista das 11 tools + schemas
 
     Note over Agent,Editor: Fluxo 1 - Tool de Editor (ex.: editor_scene_tree)
     Agent->>Proxy: tools/call("editor_scene_tree", params)
@@ -209,9 +209,9 @@ Para evitar serializar megabytes de base64 dentro da main thread do GDScript e d
 
 ---
 
-## 4. Catálogo de Tools do MVP (10 Tools)
+## 4. Catálogo de Tools (11 Tools — v1.1)
 
-Todas as 10 tools abaixo respeitam o limite máximo (8–12) e cobrem o ciclo completo **Inspeção → Edição → Execução → Visão de UI → Interação → Asserção → Telemetria**.
+Todas as 11 tools abaixo respeitam o limite máximo (8–12) e cobrem o ciclo completo **Inspeção → Edição → Execução → Visão de UI/Cena → Interação → Asserção → Telemetria**.
 
 ---
 
@@ -276,7 +276,8 @@ Todas as 10 tools abaixo respeitam o limite máximo (8–12) e cobrem o ciclo co
     - `rename_node`: `{ "op": "rename_node", "node_path": "UI/PlayBtn", "new_name": "StartButton" }`.
 - **Regras de Validação:**
   - Todas as operações são pré-validadas antes de chamar `commit_action()`. Se qualquer nó alvo ou tipo de classe falhar, nenhuma alteração é aplicada.
-  - Propriedades tipadas (`Vector2`, `Vector3`, `Color`, `Rect2`) aceitam formatos JSON compactos (`[x, y]`, `"#rrggbbaa"` ou `[r, g, b, a]`, `[x, y, w, h]`) convertidos pelo codec compartilhado quando o tipo da propriedade no nó exigir.
+  - Propriedades tipadas (`Vector2`, `Vector3`, `Color`, `Rect2`) aceitam formatos JSON compactos (`[x, y]`, `"#rrggbbaa"` ou `[r, g, b, a]`, `[x, y, w, h]`) convertidos pelo `variant_codec.gd` compartilhado quando o tipo da propriedade no nó exigir.
+  - Propriedades de `Resource` (`TYPE_OBJECT`) aceitam strings `"res://..."` / `"uid://..."`, `{"$res": "res://..."}` ou descritores inline `{"$new": "BoxMesh", "props": {...}}` (instanciados recursivamente via `ClassDB` e validados contra o tipo esperado da propriedade).
 - **Resposta Compacta:**
 ```json
 {
@@ -290,10 +291,12 @@ Todas as 10 tools abaixo respeitam o limite máximo (8–12) e cobrem o ciclo co
 ---
 
 ### 4. `editor_scene_file` (`editor.scene_file`)
-- **Descrição curta:** Abre, salva ou lista cenas abertas no editor sem tocar arquivos manualmente fora da API do editor.
+- **Descrição curta:** Cria, abre, salva ou lista cenas abertas no editor sem tocar arquivos manualmente fora da API do editor.
 - **Schema de Entrada:**
-  - `action` (`enum`: `"open" | "save" | "save_as" | "list_open"`, obrigatório).
-  - `path` (`string`, opcional): obrigatório para `"open"` e `"save_as"` (ex.: `"res://scenes/menu.tscn"`).
+  - `action` (`enum`: `"new" | "open" | "save" | "save_as" | "list_open"`, obrigatório).
+  - `path` (`string`, opcional): obrigatório para `"new"`, `"open"` e `"save_as"` (ex.: `"res://scenes/main.tscn"`).
+  - `root_type` (`string`, opcional, padrão `"Node3D"`): classe do nó raiz para `action == "new"`.
+  - `root_name` (`string`, opcional, padrão `"Main"`): nome do nó raiz para `action == "new"`.
 - **Resposta Compacta:**
 ```json
 {
@@ -322,13 +325,29 @@ Todas as 10 tools abaixo respeitam o limite máximo (8–12) e cobrem o ciclo co
 
 ---
 
-### 6. `runtime_ui_tree` (`runtime.ui_tree`)
-- **Descrição curta:** Visão estrutural barata em tokens da UI em execução: lista nós `Control` (e opcionalmente texto/estado interativo) com coordenadas reais de tela.
+### 6. `editor_eval` (`editor.eval`)
+- **Descrição curta:** Avalia uma expressão ou bloco curto GDScript diretamente no contexto do `EditorPlugin` vivo, com `editor` (`EditorInterface`) e `root` (raiz da cena editada) injetados.
+- **Schema de Entrada:**
+  - `code` (`string`, obrigatório): expressão ou bloco curto GDScript executado no contexto do editor.
+  - `read_only` (`boolean`, opcional, padrão `false`): se `true`, evita chamar `EditorInterface.mark_scene_as_unsaved()` após a execução.
+- **Resposta Compacta:**
+```json
+{
+  "value": "Main"
+}
+```
+
+---
+
+### 7. `runtime_ui_tree` (`runtime.ui_tree`)
+- **Descrição curta:** Visão estrutural barata em tokens da UI (ou de toda a árvore espacial/UI em execução): lista nós `Control` (padrão) ou `Node3D`/`Node2D`/`Control` (`mode: "all"`) com coordenadas reais.
 - **Schema de Entrada:**
   - `root_path` (`string`, opcional, padrão `"/root"`).
+  - `mode` (`enum`: `"ui" | "all"`, opcional, padrão `"ui"`): `"ui"` para nós `Control`; `"all"` para `Node3D`/`Node2D`/`Control` com `global_position`.
+  - `max_depth` (`integer`, opcional, `0..32`, padrão `8` no modo `"all"`): profundidade máxima de travessia.
   - `include_hidden` (`boolean`, opcional, padrão `false`): se `false`, poda subárvores onde `is_visible_in_tree()` é `false` ou `rect` tem área `0`.
   - `max_nodes` (`integer`, opcional, padrão `150`): teto de nós retornados para proteger o contexto.
-  - `text_filter` (`string`, opcional): filtra nós cujo `name` ou `text` contenha a substring (case-insensitive).
+  - `text_filter` (`string`, opcional): filtra nós cujo `name`, `type` ou `text` contenha a substring (case-insensitive).
 - **Campos Extraídos por Nó `Control` (omitindo vazios/falsos triviais):**
   - `path` (`string`): caminho absoluto em runtime (ex.: `"/root/Main/UI/StartButton"`).
   - `type` (`string`): classe Godot (`"Button"`, `"Label"`, `"LineEdit"`, etc.).
@@ -368,7 +387,7 @@ Todas as 10 tools abaixo respeitam o limite máximo (8–12) e cobrem o ciclo co
 
 ---
 
-### 7. `runtime_screenshot` (`runtime.screenshot`)
+### 8. `runtime_screenshot` (`runtime.screenshot`)
 - **Descrição curta:** Captura sob demanda uma imagem PNG direta do framebuffer interno do viewport em execução (funciona mesmo sem foco de janela ou sob Wayland).
 - **Schema de Entrada:**
   - `max_width` (`integer`, opcional, padrão `1280`): redimensiona proporcionalmente caso a largura exceda esse limite (`0` desativa redimensionamento).
@@ -381,7 +400,7 @@ Todas as 10 tools abaixo respeitam o limite máximo (8–12) e cobrem o ciclo co
 
 ---
 
-### 8. `runtime_input` (`runtime.input`)
+### 9. `runtime_input` (`runtime.input`)
 - **Descrição curta:** Sintetiza eventos reais de entrada (`InputEventMouseButton`, `InputEventMouseMotion`, `InputEventKey`, `InputEventAction`) via `Input.parse_input_event()` para interagir com a UI e gameplay rodando.
 - **Schema de Entrada:**
   - `steps` (`array`, obrigatório): sequência de passos executados em ordem, aguardando frames entre passos:
@@ -404,12 +423,12 @@ Todas as 10 tools abaixo respeitam o limite máximo (8–12) e cobrem o ciclo co
 
 ---
 
-### 9. `runtime_eval` (`runtime.eval`)
+### 10. `runtime_eval` (`runtime.eval`)
 - **Descrição curta:** Inspeciona propriedades ou avalia uma expressão GDScript (`Expression`) em um nó vivo, com suporte a asserções leves embutidas.
 - **Schema de Entrada:**
   - `node_path` (`string`, opcional, padrão `"/root"`): nó usado como instância-base de avaliação.
   - `expr` (`string`, opcional): expressão GDScript segura via classe `Expression` (ex.: `"score > 0 and is_alive()"` ou `"get_child_count()"`).
-  - `properties` (`string[]`, opcional): lista de propriedades a ler diretamente do nó (ex.: `["text", "disabled", "position"]`).
+  - `properties` (`string[]`, opcional): lista de propriedades a ler diretamente do nó (ex.: `["text", "disabled", "position"]`); métodos `Callable` sem argumentos (como `is_on_floor`) são invocados automaticamente.
   - `assert_eq` (`any`, opcional): se fornecido, compara o resultado de `expr` (ou da única propriedade solicitada) com este valor esperado.
   - `assert_truthy` (`boolean`, opcional): se `true`, valida que o resultado avaliado é truthy.
 - **Comportamento de Asserção:** Se uma asserção falhar, a tool retorna `ok: true` com `assertion.passed: false` (para o agente inspecionar `expected` vs `actual` sem confundir com erro de transporte), ou erro `EVAL_ERROR` se a expressão for sintaticamente inválida.
@@ -429,7 +448,7 @@ Todas as 10 tools abaixo respeitam o limite máximo (8–12) e cobrem o ciclo co
 
 ---
 
-### 10. `runtime_logs` (`runtime.logs`)
+### 11. `runtime_logs` (`runtime.logs`)
 - **Descrição curta:** Recupera erros, warnings e logs do runtime de forma incremental (cursor `since_id`), sem executar CLI ou ler arquivos manualmente.
 - **Schema de Entrada:**
   - `since_id` (`integer`, opcional, padrão `0`): retorna apenas entradas com `id > since_id`.
@@ -452,7 +471,7 @@ Todas as 10 tools abaixo respeitam o limite máximo (8–12) e cobrem o ciclo co
 
 ## 5. Protocolo de Extensão (Registry Pattern)
 
-A arquitetura foi desenhada para que adicionar uma 11ª tool no futuro exija **zero alterações** no loop MCP `stdio`, no servidor WebSocket do `EditorPlugin` ou no canal `EngineDebugger`.
+A arquitetura foi desenhada para que adicionar uma nova tool no futuro exija **zero alterações** no loop MCP `stdio`, no servidor WebSocket do `EditorPlugin` ou no canal `EngineDebugger`.
 
 ### Contrato em 2 Pontos
 
@@ -512,7 +531,7 @@ godot-bridge/
 │   │   ├── main.rs                  # Entrypoint stdio MCP + leitura de env (GODOT_BRIDGE_URL)
 │   │   ├── mcp.rs                   # Loop JSON-RPC 2.0 (initialize, tools/list, tools/call)
 │   │   ├── ws_client.rs             # Cliente WebSocket (tokio-tungstenite) com lazy connect + timeout
-│   │   └── tools.rs                 # ToolRegistry declarativo (as 10 tools + post_process)
+│   │   └── tools.rs                 # ToolRegistry declarativo (as 11 tools + post_process)
 │   └── tests/
 │       └── mcp_proxy.rs             # Testes unitários/integração com servidor WebSocket mockado
 ├── addons/

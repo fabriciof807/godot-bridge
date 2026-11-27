@@ -127,7 +127,7 @@ async fn initialize_and_tools_list_work_when_godot_closed() {
         .await;
     assert!(notif_resp.is_none());
 
-    // tools/list must list all 10 tools without connecting to WebSocket.
+    // tools/list must list all 11 tools without connecting to WebSocket.
     let list_resp = server
         .handle_line(
             &json!({
@@ -142,7 +142,7 @@ async fn initialize_and_tools_list_work_when_godot_closed() {
 
     let list_json: Value = serde_json::from_str(&list_resp).unwrap();
     let tools = list_json["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 11);
 
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
@@ -153,6 +153,7 @@ async fn initialize_and_tools_list_work_when_godot_closed() {
             "editor_mutate_scene",
             "editor_scene_file",
             "editor_run",
+            "editor_eval",
             "runtime_ui_tree",
             "runtime_screenshot",
             "runtime_input",
@@ -235,6 +236,11 @@ async fn all_tools_forward_wire_commands_and_reuse_connection() {
             "editor_run",
             "editor.run",
             json!({ "action": "play_main" }),
+        ),
+        (
+            "editor_eval",
+            "editor.eval",
+            json!({ "code": "root.name", "read_only": true }),
         ),
         (
             "runtime_ui_tree",
@@ -496,4 +502,135 @@ async fn stdio_ndjson_loop_processes_multiple_messages() {
     assert_eq!(text["godot_version"], "4.4.1");
 
     server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn v1_1_schemas_and_forwarding_support_new_actions_resources_and_modes() {
+    let (url, mut rx) = spawn_mock_ws_server(|cmd, params| {
+        Ok(json!({
+            "echo_cmd": cmd,
+            "echo_params": params
+        }))
+    })
+    .await;
+
+    let mut server = McpServer::new(WsClient::new(url));
+
+    // Verify v1.1 tool schemas via tools/list.
+    let list_resp = server
+        .handle_line(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string())
+        .await
+        .unwrap();
+    let list_json: Value = serde_json::from_str(&list_resp).unwrap();
+    let tools = list_json["result"]["tools"].as_array().unwrap();
+    let find_tool = |name: &str| -> &Value {
+        tools
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("missing tool {name}"))
+    };
+
+    let editor_eval = find_tool("editor_eval");
+    assert_eq!(editor_eval["inputSchema"]["required"], json!(["code"]));
+    assert_eq!(
+        editor_eval["inputSchema"]["properties"]["read_only"]["type"],
+        "boolean"
+    );
+
+    let scene_file = find_tool("editor_scene_file");
+    assert_eq!(
+        scene_file["inputSchema"]["properties"]["action"]["enum"],
+        json!(["new", "open", "save", "save_as", "list_open"])
+    );
+    assert_eq!(
+        scene_file["inputSchema"]["properties"]["root_type"]["type"],
+        "string"
+    );
+    assert_eq!(
+        scene_file["inputSchema"]["properties"]["root_name"]["type"],
+        "string"
+    );
+
+    let ui_tree = find_tool("runtime_ui_tree");
+    assert_eq!(
+        ui_tree["inputSchema"]["properties"]["mode"]["enum"],
+        json!(["ui", "all"])
+    );
+    assert_eq!(
+        ui_tree["inputSchema"]["properties"]["max_depth"]["maximum"],
+        32
+    );
+
+    let runtime_eval = find_tool("runtime_eval");
+    assert!(runtime_eval["inputSchema"]["properties"]["properties"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("Callable"));
+
+    // Verify forwarding of v1.1 payloads.
+    let v1_1_cases = vec![
+        (
+            "editor_scene_file",
+            "editor.scene_file",
+            json!({
+                "action": "new",
+                "path": "res://scenes/main.tscn",
+                "root_type": "Node3D",
+                "root_name": "Main"
+            }),
+        ),
+        (
+            "editor_mutate_scene",
+            "editor.mutate_scene",
+            json!({
+                "ops": [
+                    {
+                        "op": "add_node",
+                        "parent_path": ".",
+                        "type": "MeshInstance3D",
+                        "name": "Box",
+                        "props": {
+                            "mesh": { "$new": "BoxMesh", "props": { "size": [1.0, 2.0, 1.0] } },
+                            "material_override": { "$res": "res://materials/wood.tres" }
+                        }
+                    },
+                    {
+                        "op": "set_property",
+                        "node_path": "Box/Collision",
+                        "property": "shape",
+                        "value": { "$new": "BoxShape3D", "props": { "size": [1.0, 2.0, 1.0] } }
+                    }
+                ]
+            }),
+        ),
+        (
+            "runtime_ui_tree",
+            "runtime.ui_tree",
+            json!({ "mode": "all", "max_depth": 6 }),
+        ),
+    ];
+
+    for (idx, (tool_name, expected_cmd, args)) in v1_1_cases.into_iter().enumerate() {
+        let resp_str = server
+            .handle_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": idx + 10,
+                    "method": "tools/call",
+                    "params": {
+                        "name": tool_name,
+                        "arguments": args
+                    }
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        let resp_json: Value = serde_json::from_str(&resp_str).unwrap();
+        assert!(resp_json["result"].get("isError").is_none());
+
+        let captured = rx.recv().await.unwrap();
+        assert_eq!(captured.cmd, expected_cmd);
+        assert_eq!(captured.params, args);
+    }
 }

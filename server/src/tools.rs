@@ -100,14 +100,59 @@ impl ToolRegistry {
                             "ops": {
                                 "type": "array",
                                 "minItems": 1,
-                                "description": "Ordered mutation operations: add_node, remove_node, set_property, reparent_node, rename_node. Resource values support 'res://'/'uid://' strings, {'$res': 'res://...'}, and inline {'$new': 'BoxMesh', 'props': {...}}.",
+                                "description": "Ordered mutation operations. Unknown keys in any op are rejected with INVALID_PARAMS. Required/optional keys by op: add_node (req: op + type|scene_path; opt: parent_path='.', name, props), remove_node (req: op, node_path), set_property (req: op, node_path, property, value), reparent_node (req: op, node_path, new_parent_path; opt: index=-1), rename_node (req: op, node_path, new_name). Example: {\"op\":\"add_node\",\"parent_path\":\".\",\"type\":\"Node3D\",\"name\":\"Player\"}. Resource values support 'res://'/'uid://' strings, {'$res': 'res://...'}, and inline {'$new': 'BoxMesh', 'props': {...}}.",
                                 "items": {
                                     "type": "object",
+                                    "additionalProperties": false,
                                     "required": ["op"],
                                     "properties": {
                                         "op": {
                                             "type": "string",
-                                            "enum": ["add_node", "remove_node", "set_property", "reparent_node", "rename_node"]
+                                            "enum": ["add_node", "remove_node", "set_property", "reparent_node", "rename_node"],
+                                            "description": "Operation type (all ops)"
+                                        },
+                                        "parent_path": {
+                                            "type": "string",
+                                            "description": "Parent node path relative to scene root (add_node; default: '.')"
+                                        },
+                                        "type": {
+                                            "type": "string",
+                                            "description": "Godot Node class name to instantiate (add_node; required unless scene_path is set)"
+                                        },
+                                        "scene_path": {
+                                            "type": "string",
+                                            "description": "PackedScene resource path to instantiate (add_node; required unless type is set)"
+                                        },
+                                        "name": {
+                                            "type": "string",
+                                            "description": "Optional node name override (add_node)"
+                                        },
+                                        "props": {
+                                            "type": "object",
+                                            "description": "Optional initial property map (add_node)"
+                                        },
+                                        "node_path": {
+                                            "type": "string",
+                                            "description": "Target node path relative to scene root (remove_node, set_property, reparent_node, rename_node)"
+                                        },
+                                        "property": {
+                                            "type": "string",
+                                            "description": "Property name to set (set_property)"
+                                        },
+                                        "value": {
+                                            "description": "New property value, any JSON type or resource object (set_property)"
+                                        },
+                                        "new_parent_path": {
+                                            "type": "string",
+                                            "description": "Destination parent node path relative to scene root (reparent_node)"
+                                        },
+                                        "index": {
+                                            "type": "integer",
+                                            "description": "Target child index under new_parent_path (reparent_node; default: -1)"
+                                        },
+                                        "new_name": {
+                                            "type": "string",
+                                            "description": "New non-empty name for the target node (rename_node)"
                                         }
                                     }
                                 }

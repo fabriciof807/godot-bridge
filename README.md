@@ -23,35 +23,35 @@ Instead of spawning `godot --headless` or editing `.tscn` files blindly on disk,
 
 ## Installation
 
-### 1. Build the MCP Proxy Binary
+### 1. Install `godot-bridge-mcp`
+
+Install the single binary directly from GitHub via Cargo:
+
+```bash
+cargo install --git https://github.com/fabriciof807/godot-bridge godot-bridge-mcp
+```
+
+<details>
+<summary>Alternative: build from a local clone</summary>
 
 ```bash
 cargo build --release --manifest-path server/Cargo.toml
+# Binary is produced at: server/target/release/godot-bridge-mcp
 ```
 
-This produces a single standalone binary at:
+</details>
 
-```text
-server/target/release/godot-bridge-mcp
-```
+### 2. Install & Enable the Addon in Your Godot 4 Project
 
-Optionally, copy it somewhere on your `PATH` (for example `~/.local/bin/godot-bridge-mcp`).
-
-### 2. Install the Addon in Your Godot 4 Project
-
-Copy the `addons/godot_bridge` directory into your Godot project's `addons/` folder:
+Run `install-addon` against your Godot project directory (the folder containing `project.godot`). The addon files are embedded directly in `godot-bridge-mcp`, so you don't need to keep the git clone around:
 
 ```bash
-cp -r addons/godot_bridge /path/to/your-godot-project/addons/
+godot-bridge-mcp install-addon /path/to/your-godot-project
 ```
 
-### 3. Enable the Plugin in Godot
+This copies `addons/godot_bridge/` into your project and enables it under `[editor_plugins]` in `project.godot` (idempotent; pass `--force` to overwrite locally modified addon files).
 
-1. Open your project in the **Godot 4 Editor**.
-2. Go to **Project → Project Settings → Plugins**.
-3. Find **Godot Bridge** and set **Status** to **Enable**.
-
-When enabled, the plugin:
+When enabled in the Godot 4 Editor, the plugin:
 - Starts a local WebSocket server bound strictly to `127.0.0.1:6080`.
 - Registers the `GodotBridgeProbe` autoload (`res://addons/godot_bridge/runtime/runtime_probe.gd`), which is active only in debug sessions attached to the editor debugger.
 
@@ -59,13 +59,29 @@ When enabled, the plugin:
 
 ## Connecting to Your MCP Client
 
-Add `godot-bridge-mcp` as a `stdio` MCP server in your client configuration (e.g., Claude Desktop, Cursor, Antigravity, or any MCP-compatible client):
+### 3. Generate or Write Your MCP Client Config
+
+Print the MCP config snippet for your client (using the absolute path to `godot-bridge-mcp`), or pass `--write <dir>` to merge it directly into your project's config file without overwriting other servers:
+
+```bash
+# Supported clients: claude, codex, gemini, opencode, cursor, generic
+godot-bridge-mcp mcp-config claude --write /path/to/your-godot-project
+```
+
+Client config targets for `--write <dir>`:
+- `claude`, `generic` → `.mcp.json`
+- `cursor` → `.cursor/mcp.json`
+- `gemini` → `.gemini/settings.json`
+- `opencode` → `opencode.json`
+- `codex` → `.codex/config.toml`
+
+Running `godot-bridge-mcp` with no arguments starts the `stdio` MCP proxy (for example in manual configs):
 
 ```json
 {
   "mcpServers": {
     "godot-bridge": {
-      "command": "/absolute/path/to/godot-bridge/server/target/release/godot-bridge-mcp",
+      "command": "/path/to/godot-bridge-mcp",
       "args": []
     }
   }
@@ -130,7 +146,7 @@ Add `godot-bridge-mcp` as a `stdio` MCP server in your client configuration (e.g
   "ops": [
     {
       "op": "add_node",
-      "parent": ".",
+      "parent_path": ".",
       "type": "MeshInstance3D",
       "name": "FloorMesh",
       "props": {
@@ -148,7 +164,7 @@ Add `godot-bridge-mcp` as a `stdio` MCP server in your client configuration (e.g
     },
     {
       "op": "add_node",
-      "parent": ".",
+      "parent_path": ".",
       "type": "CollisionShape3D",
       "name": "FloorCollider",
       "props": {
@@ -157,7 +173,7 @@ Add `godot-bridge-mcp` as a `stdio` MCP server in your client configuration (e.g
     },
     {
       "op": "set_property",
-      "node": "FloorMesh",
+      "node_path": "FloorMesh",
       "property": "material_override",
       "value": { "$res": "res://materials/floor.tres" }
     }
@@ -199,6 +215,12 @@ Run the Rust proxy integration tests (uses a mocked WebSocket server):
 
 ```bash
 cargo test --manifest-path server/Cargo.toml
+```
+
+Run the Godot headless schema validation test:
+
+```bash
+godot --headless --path tests/fixtures -s res://tests/test_mutate_ops_schema.gd
 ```
 
 A minimal Godot 4 fixture project is included under `tests/fixtures/` for manual and end-to-end testing in the Godot editor.

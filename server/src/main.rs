@@ -1,3 +1,4 @@
+use godot_bridge_mcp::cli::{parse_args, run_cli, Command};
 use godot_bridge_mcp::mcp::McpServer;
 use godot_bridge_mcp::ws_client::WsClient;
 use std::time::Duration;
@@ -37,6 +38,22 @@ fn resolve_timeout() -> Duration {
 
 #[tokio::main]
 async fn main() {
+    let cmd = match parse_args(std::env::args()) {
+        Ok(cmd) => cmd,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            std::process::exit(2);
+        }
+    };
+
+    if cmd != Command::Serve {
+        if let Err(err) = run_cli(cmd) {
+            eprintln!("Error: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let url = resolve_bridge_url();
     let timeout = resolve_timeout();
     let ws_client = WsClient::with_timeout(url, timeout);

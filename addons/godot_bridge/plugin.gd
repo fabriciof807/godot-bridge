@@ -14,6 +14,7 @@ const AUTOLOAD_PATH := "res://addons/godot_bridge/runtime/runtime_probe.gd"
 const CommandRegistryScript := preload("res://addons/godot_bridge/shared/command_registry.gd")
 const VariantCodecScript := preload("res://addons/godot_bridge/shared/variant_codec.gd")
 const DebuggerBridgeScript := preload("res://addons/godot_bridge/debugger_bridge.gd")
+const MutateOpsSchemaScript := preload("res://addons/godot_bridge/shared/mutate_ops_schema.gd")
 
 var _tcp_server: TCPServer = TCPServer.new()
 var _peers: Array[WebSocketPeer] = []
@@ -301,6 +302,11 @@ func _cmd_editor_mutate_scene(params: Dictionary, respond: Callable) -> void:
 
 		var op: Dictionary = raw_op
 		var op_type := str(op.get("op", ""))
+		var key_err: Dictionary = MutateOpsSchemaScript.check_op_keys(op_type, op, idx)
+		if not key_err.is_empty():
+			_free_uncommitted_nodes(created_instances)
+			respond.call(false, key_err)
+			return
 		var res := _validate_mutate_op(scene_root, op_type, op, idx, virtual_nodes, removed_nodes)
 		if not bool(res["ok"]):
 			_free_uncommitted_nodes(created_instances)

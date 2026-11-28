@@ -275,7 +275,18 @@ Todas as 11 tools abaixo respeitam o limite máximo (8–12) e cobrem o ciclo co
     - `reparent_node`: `{ "op": "reparent_node", "node_path": "PlayBtn", "new_parent_path": "UI", "index": -1 }`.
     - `rename_node`: `{ "op": "rename_node", "node_path": "UI/PlayBtn", "new_name": "StartButton" }`.
 - **Regras de Validação:**
-  - Todas as operações são pré-validadas antes de chamar `commit_action()`. Se qualquer nó alvo ou tipo de classe falhar, nenhuma alteração é aplicada.
+  - Todas as operações são pré-validadas antes de chamar `commit_action()`. Se qualquer chave desconhecida, nó alvo ou tipo de classe falhar, nenhuma alteração é aplicada.
+  - Chaves desconhecidas em qualquer operação são rejeitadas com `INVALID_PARAMS` antes de qualquer mutação, retornando `details.key`, `details.op`, `details.allowed` e, quando houver alias comum conhecido, `details.suggestion`.
+  - **Chaves permitidas por operação:**
+
+| Operação | Obrigatórias | Opcionais (padrão) |
+|---|---|---|
+| `add_node` | `op`, `type` ou `scene_path` | `parent_path` (`"."`), `name`, `props` |
+| `remove_node` | `op`, `node_path` | — |
+| `set_property` | `op`, `node_path`, `property`, `value` | — |
+| `reparent_node` | `op`, `node_path`, `new_parent_path` | `index` (`-1`) |
+| `rename_node` | `op`, `node_path`, `new_name` | — |
+
   - Propriedades tipadas (`Vector2`, `Vector3`, `Color`, `Rect2`) aceitam formatos JSON compactos (`[x, y]`, `"#rrggbbaa"` ou `[r, g, b, a]`, `[x, y, w, h]`) convertidos pelo `variant_codec.gd` compartilhado quando o tipo da propriedade no nó exigir.
   - Propriedades de `Resource` (`TYPE_OBJECT`) aceitam strings `"res://..."` / `"uid://..."`, `{"$res": "res://..."}` ou descritores inline `{"$new": "BoxMesh", "props": {...}}` (instanciados recursivamente via `ClassDB` e validados contra o tipo esperado da propriedade).
 - **Resposta Compacta:**

@@ -634,3 +634,59 @@ async fn v1_1_schemas_and_forwarding_support_new_actions_resources_and_modes() {
         assert_eq!(captured.params, args);
     }
 }
+
+#[tokio::test]
+async fn editor_mutate_scene_schema_documents_op_fields() {
+    let (url, _rx) = spawn_mock_ws_server(|_cmd, _params| Ok(json!({}))).await;
+    let mut server = McpServer::new(WsClient::new(url));
+
+    let list_resp = server
+        .handle_line(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string())
+        .await
+        .unwrap();
+    let list_json: Value = serde_json::from_str(&list_resp).unwrap();
+    let tools = list_json["result"]["tools"].as_array().unwrap();
+    let mutate = tools
+        .iter()
+        .find(|t| t["name"] == "editor_mutate_scene")
+        .expect("missing tool editor_mutate_scene");
+
+    let ops = &mutate["inputSchema"]["properties"]["ops"];
+    let ops_desc = ops["description"].as_str().unwrap();
+    assert!(
+        ops_desc.contains("parent_path") && ops_desc.contains("node_path"),
+        "ops description must document parent_path and node_path: {ops_desc}"
+    );
+
+    let items = &ops["items"];
+    assert_eq!(items["additionalProperties"], json!(false));
+    assert_eq!(items["required"], json!(["op"]));
+
+    let props = items["properties"].as_object().unwrap();
+    let mut actual_keys: Vec<&str> = props.keys().map(String::as_str).collect();
+    actual_keys.sort_unstable();
+    let mut expected_keys = vec![
+        "op",
+        "parent_path",
+        "type",
+        "scene_path",
+        "name",
+        "props",
+        "node_path",
+        "property",
+        "value",
+        "new_parent_path",
+        "index",
+        "new_name",
+    ];
+    expected_keys.sort_unstable();
+    assert_eq!(actual_keys, expected_keys);
+
+    assert_eq!(props["parent_path"]["type"], "string");
+    assert_eq!(props["props"]["type"], "object");
+    assert_eq!(props["index"]["type"], "integer");
+    assert!(
+        props["value"].get("type").is_none(),
+        "value must accept any JSON type"
+    );
+}

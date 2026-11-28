@@ -285,6 +285,7 @@ func _cmd_editor_mutate_scene(params: Dictionary, respond: Callable) -> void:
 
 	# Pre-validate all operations before touching EditorUndoRedoManager.
 	var virtual_nodes: Dictionary = {} # expected_path -> Node (newly created, not yet in tree)
+	var virtual_parents: Dictionary = {} # Node -> Node (pending parent for virtual/reparented nodes)
 	var removed_nodes: Dictionary = {} # Node -> true
 	var validated_ops: Array[Dictionary] = []
 	var created_paths: Array[String] = []
@@ -307,7 +308,7 @@ func _cmd_editor_mutate_scene(params: Dictionary, respond: Callable) -> void:
 			_free_uncommitted_nodes(created_instances)
 			respond.call(false, key_err)
 			return
-		var res := _validate_mutate_op(scene_root, op_type, op, idx, virtual_nodes, removed_nodes)
+		var res := _validate_mutate_op(scene_root, op_type, op, idx, virtual_nodes, virtual_parents, removed_nodes)
 		if not bool(res["ok"]):
 			_free_uncommitted_nodes(created_instances)
 			respond.call(false, res["error"])
@@ -345,11 +346,12 @@ func _cmd_editor_mutate_scene(params: Dictionary, respond: Callable) -> void:
 				ur.add_undo_method(parent, "remove_child", new_node)
 			"remove_node":
 				var target: Node = vop["target"]
-				var parent: Node = target.get_parent()
-				var child_idx: int = target.get_index()
+				var parent: Node = vop["parent"]
+				var child_idx: int = target.get_index() if target.get_parent() == parent else -1
 				ur.add_do_method(parent, "remove_child", target)
 				ur.add_undo_method(parent, "add_child", target, true)
-				ur.add_undo_method(parent, "move_child", target, child_idx)
+				if child_idx >= 0:
+					ur.add_undo_method(parent, "move_child", target, child_idx)
 				ur.add_undo_property(target, "owner", scene_root)
 				ur.add_undo_reference(target)
 			"set_property":
@@ -362,8 +364,8 @@ func _cmd_editor_mutate_scene(params: Dictionary, respond: Callable) -> void:
 			"reparent_node":
 				var target: Node = vop["target"]
 				var new_parent: Node = vop["new_parent"]
-				var old_parent: Node = target.get_parent()
-				var old_idx: int = target.get_index()
+				var old_parent: Node = vop["old_parent"]
+				var old_idx: int = target.get_index() if target.get_parent() == old_parent else -1
 				var target_idx: int = int(vop["index"])
 				ur.add_do_method(old_parent, "remove_child", target)
 				ur.add_do_method(new_parent, "add_child", target, true)
@@ -372,7 +374,8 @@ func _cmd_editor_mutate_scene(params: Dictionary, respond: Callable) -> void:
 				ur.add_do_property(target, "owner", scene_root)
 				ur.add_undo_method(new_parent, "remove_child", target)
 				ur.add_undo_method(old_parent, "add_child", target, true)
-				ur.add_undo_method(old_parent, "move_child", target, old_idx)
+				if old_idx >= 0:
+					ur.add_undo_method(old_parent, "move_child", target, old_idx)
 				ur.add_undo_property(target, "owner", scene_root)
 			"rename_node":
 				var target: Node = vop["target"]
@@ -410,6 +413,7 @@ func _validate_mutate_op(
 	op: Dictionary,
 	idx: int,
 	virtual_nodes: Dictionary,
+	virtual_parents: Dictionary,
 	removed_nodes: Dictionary
 ) -> Dictionary:
 	match op_type:
@@ -468,6 +472,7 @@ func _validate_mutate_op(
 			var node_name := str(new_node.name)
 			var created_path := node_name if (parent == scene_root) else "%s/%s" % [parent_path, node_name]
 			virtual_nodes[created_path] = new_node
+			virtual_parents[new_node] = parent
 
 			return {
 				"ok": true,
@@ -485,10 +490,11 @@ func _validate_mutate_op(
 			var target := _resolve_mutate_node(scene_root, node_path, virtual_nodes, removed_nodes)
 			if target == null:
 				return _op_err("NODE_NOT_FOUND", "Node not found at op[%d]: %s" % [idx, node_path], {"path": node_path})
-			if target == scene_root or target.get_parent() == null:
+			var effective_parent: Node = virtual_parents.get(target, target.get_parent())
+			if target == scene_root or effective_parent == null:
 				return _op_err("INVALID_PARAMS", "Cannot remove scene root at op[%d]." % idx, {"path": node_path})
 			removed_nodes[target] = true
-			return {"ok": true, "data": {"op": "remove_node", "target": target}}
+			return {"ok": true, "data": {"op": "remove_node", "target": target, "parent": effective_parent}}
 
 		"set_property":
 			var node_path := str(op.get("node_path", ""))
@@ -517,19 +523,22 @@ func _validate_mutate_op(
 			var target := _resolve_mutate_node(scene_root, node_path, virtual_nodes, removed_nodes)
 			if target == null:
 				return _op_err("NODE_NOT_FOUND", "Node not found at op[%d]: %s" % [idx, node_path], {"path": node_path})
-			if target == scene_root or target.get_parent() == null:
+			var old_parent: Node = virtual_parents.get(target, target.get_parent())
+			if target == scene_root or old_parent == null:
 				return _op_err("INVALID_PARAMS", "Cannot reparent scene root at op[%d]." % idx)
 			var new_parent := _resolve_mutate_node(scene_root, new_parent_path, virtual_nodes, removed_nodes)
 			if new_parent == null:
 				return _op_err("NODE_NOT_FOUND", "New parent not found at op[%d]: %s" % [idx, new_parent_path], {"path": new_parent_path})
-			if target == new_parent or target.is_ancestor_of(new_parent):
+			if target == new_parent or _is_virtual_or_tree_ancestor(target, new_parent, virtual_parents):
 				return _op_err("INVALID_PARAMS", "Cannot reparent node into itself or its descendant at op[%d]." % idx)
+			virtual_parents[target] = new_parent
 			var index := int(op.get("index", -1))
 			return {
 				"ok": true,
 				"data": {
 					"op": "reparent_node",
 					"target": target,
+					"old_parent": old_parent,
 					"new_parent": new_parent,
 					"index": index,
 				},
@@ -575,6 +584,20 @@ func _resolve_mutate_node(
 	if node != null and removed_nodes.has(node):
 		return null
 	return node
+
+
+func _is_virtual_or_tree_ancestor(
+	ancestor: Node,
+	node: Node,
+	virtual_parents: Dictionary
+) -> bool:
+	var cur: Node = node
+	while cur != null:
+		var parent: Node = virtual_parents.get(cur, cur.get_parent())
+		if parent == ancestor:
+			return true
+		cur = parent
+	return false
 
 
 func _free_uncommitted_nodes(nodes: Array[Node]) -> void:

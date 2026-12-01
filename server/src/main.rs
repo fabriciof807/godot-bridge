@@ -1,40 +1,8 @@
-use godot_bridge_mcp::cli::{parse_args, run_cli, Command};
+use godot_bridge_mcp::cli::{parse_args, run_cli, run_doctor, Command};
 use godot_bridge_mcp::mcp::McpServer;
-use godot_bridge_mcp::ws_client::WsClient;
-use std::time::Duration;
+use godot_bridge_mcp::ws_client::{resolve_bridge_url, resolve_timeout, WsClient};
+use std::io::Write;
 use tokio::io::BufReader;
-
-fn resolve_bridge_url() -> String {
-    if let Ok(url) = std::env::var("GODOT_BRIDGE_URL") {
-        let trimmed = url.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-
-    let host = std::env::var("GODOT_BRIDGE_HOST")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "127.0.0.1".to_string());
-
-    let port = std::env::var("GODOT_BRIDGE_PORT")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "6080".to_string());
-
-    format!("ws://{host}:{port}")
-}
-
-fn resolve_timeout() -> Duration {
-    std::env::var("GODOT_BRIDGE_TIMEOUT_MS")
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .filter(|&ms| ms > 0)
-        .map(Duration::from_millis)
-        .unwrap_or_else(|| Duration::from_millis(15_000))
-}
 
 #[tokio::main]
 async fn main() {
@@ -46,24 +14,66 @@ async fn main() {
         }
     };
 
-    if cmd != Command::Serve {
-        if let Err(err) = run_cli(cmd) {
-            eprintln!("Error: {err}");
-            std::process::exit(1);
+    match cmd {
+        Command::Serve => {
+            let url = resolve_bridge_url();
+            let timeout = resolve_timeout();
+            let ws_client = WsClient::with_timeout(url, timeout);
+            let mut server = McpServer::new(ws_client);
+
+            let stdin = BufReader::new(tokio::io::stdin());
+            let stdout = tokio::io::stdout();
+
+            if let Err(err) = server.run_stdio(stdin, stdout).await {
+                eprintln!("godot-bridge-mcp stdio error: {err}");
+                std::process::exit(1);
+            }
         }
-        return;
-    }
-
-    let url = resolve_bridge_url();
-    let timeout = resolve_timeout();
-    let ws_client = WsClient::with_timeout(url, timeout);
-    let mut server = McpServer::new(ws_client);
-
-    let stdin = BufReader::new(tokio::io::stdin());
-    let stdout = tokio::io::stdout();
-
-    if let Err(err) = server.run_stdio(stdin, stdout).await {
-        eprintln!("godot-bridge-mcp stdio error: {err}");
-        std::process::exit(1);
+        Command::Doctor { url, json } => {
+            let report = run_doctor(url.as_deref()).await;
+            if json {
+                let formatted = serde_json::to_string_pretty(&report).unwrap_or_else(|e| {
+                    format!(
+                        r#"{{"ok":false,"url":"{}","error":"Failed to serialize report: {e}"}}"#,
+                        report.url
+                    )
+                });
+                println!("{formatted}");
+                let _ = std::io::stdout().flush();
+            } else if report.ok {
+                println!(
+                    "Connected to Godot Bridge at {} ({}ms)",
+                    report.url,
+                    report.latency_ms.unwrap_or(0)
+                );
+                if let Some(ref ver) = report.godot_version {
+                    println!("  Godot version: {ver}");
+                }
+                if let Some(ref proj) = report.project_name {
+                    println!("  Project:       {proj}");
+                }
+                if let Some(ref scene) = report.active_scene {
+                    println!("  Active scene:  {scene}");
+                }
+                if let Some(ref rt) = report.runtime_state {
+                    println!("  Runtime state: {rt}");
+                }
+            } else {
+                eprintln!(
+                    "Godot Bridge unreachable at {}: {}",
+                    report.url,
+                    report.error.as_deref().unwrap_or("unknown error")
+                );
+            }
+            if !report.ok {
+                std::process::exit(1);
+            }
+        }
+        other => {
+            if let Err(err) = run_cli(other) {
+                eprintln!("Error: {err}");
+                std::process::exit(1);
+            }
+        }
     }
 }

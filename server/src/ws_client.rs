@@ -10,6 +10,50 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_millis(15_000);
+const HELLO_MAX_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClientIdentity {
+    pub client_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<String>,
+    pub proxy_version: String,
+    pub pid: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+pub fn resolve_bridge_url() -> String {
+    if let Ok(url) = std::env::var("GODOT_BRIDGE_URL") {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+
+    let host = std::env::var("GODOT_BRIDGE_HOST")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+
+    let port = std::env::var("GODOT_BRIDGE_PORT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "6080".to_string());
+
+    format!("ws://{host}:{port}")
+}
+
+pub fn resolve_timeout() -> Duration {
+    std::env::var("GODOT_BRIDGE_TIMEOUT_MS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&ms| ms > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_TIMEOUT)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BridgeError {
@@ -85,6 +129,7 @@ pub struct WsClient {
     timeout: Duration,
     stream: Option<WsStream>,
     next_id: u64,
+    identity: Option<ClientIdentity>,
 }
 
 impl WsClient {
@@ -98,6 +143,7 @@ impl WsClient {
             timeout,
             stream: None,
             next_id: 1,
+            identity: None,
         }
     }
 
@@ -109,32 +155,133 @@ impl WsClient {
         self.stream.is_some()
     }
 
+    pub fn set_client_identity(&mut self, identity: ClientIdentity) {
+        self.identity = Some(identity);
+    }
+
+    pub fn client_identity(&self) -> Option<&ClientIdentity> {
+        self.identity.as_ref()
+    }
+
+    async fn connect_raw(&mut self, connect_timeout: Duration) -> Result<(), BridgeError> {
+        let connect_res = tokio::time::timeout(connect_timeout, connect_async(&self.url)).await;
+        match connect_res {
+            Ok(Ok((ws, _))) => {
+                self.stream = Some(ws);
+                Ok(())
+            }
+            Ok(Err(err)) => Err(BridgeError::editor_unreachable(
+                format!("Failed to connect to Godot editor at {}: {err}", self.url),
+                Some(json!({ "url": self.url })),
+            )),
+            Err(_) => Err(BridgeError::editor_unreachable(
+                format!(
+                    "Timed out connecting to Godot editor at {} after {}ms",
+                    self.url,
+                    connect_timeout.as_millis()
+                ),
+                Some(json!({
+                    "url": self.url,
+                    "timeout_ms": connect_timeout.as_millis()
+                })),
+            )),
+        }
+    }
+
+    async fn send_hello(&mut self, timeout: Duration) -> Result<(), BridgeError> {
+        let Some(ident) = self.identity.clone() else {
+            return Ok(());
+        };
+
+        let hello_id = format!("hello_{}", self.next_id);
+        self.next_id += 1;
+
+        let params = serde_json::to_value(&ident).map_err(|e| {
+            BridgeError::internal(format!("Failed to serialize ClientIdentity: {e}"), None)
+        })?;
+        let req = WsRequest {
+            id: &hello_id,
+            cmd: "bridge.hello",
+            params: &params,
+        };
+        let payload = serde_json::to_string(&req).map_err(|e| {
+            BridgeError::internal(format!("Failed to serialize bridge.hello: {e}"), None)
+        })?;
+
+        let exchange = async {
+            let send_res = {
+                let stream = self.stream.as_mut().ok_or_else(|| {
+                    BridgeError::editor_unreachable("WebSocket stream unavailable", None)
+                })?;
+                stream.send(Message::Text(payload.into())).await
+            };
+            if let Err(err) = send_res {
+                self.stream = None;
+                return Err(BridgeError::editor_unreachable(
+                    format!("Failed to send bridge.hello: {err}"),
+                    Some(json!({ "url": self.url })),
+                ));
+            }
+            self.read_response(&hello_id).await.map(|_| ())
+        };
+
+        match tokio::time::timeout(timeout, exchange).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => {
+                if self.stream.is_none() {
+                    Err(err)
+                } else {
+                    // Older plugins return UNKNOWN_COMMAND or another protocol error
+                    // while keeping the socket open; ignore silently.
+                    Ok(())
+                }
+            }
+            Err(_) => {
+                self.stream = None;
+                Err(BridgeError::timeout(
+                    format!(
+                        "Timed out waiting for bridge.hello response after {}ms",
+                        timeout.as_millis()
+                    ),
+                    Some(json!({
+                        "cmd": "bridge.hello",
+                        "id": hello_id,
+                        "timeout_ms": timeout.as_millis()
+                    })),
+                ))
+            }
+        }
+    }
+
     async fn ensure_connected(&mut self) -> Result<&mut WsStream, BridgeError> {
         if self.stream.is_none() {
-            let connect_res = tokio::time::timeout(self.timeout, connect_async(&self.url)).await;
-            match connect_res {
-                Ok(Ok((ws, _))) => {
-                    self.stream = Some(ws);
-                }
-                Ok(Err(err)) => {
-                    return Err(BridgeError::editor_unreachable(
-                        format!("Failed to connect to Godot editor at {}: {err}", self.url),
-                        Some(json!({ "url": self.url })),
-                    ));
-                }
-                Err(_) => {
-                    return Err(BridgeError::editor_unreachable(
-                        format!(
-                            "Timed out connecting to Godot editor at {} after {}ms",
-                            self.url,
-                            self.timeout.as_millis()
-                        ),
-                        Some(json!({ "url": self.url, "timeout_ms": self.timeout.as_millis() })),
-                    ));
-                }
+            self.connect_raw(self.timeout).await?;
+            if self.identity.is_some() {
+                let hello_timeout = self.timeout.min(HELLO_MAX_TIMEOUT);
+                self.send_hello(hello_timeout).await?;
             }
         }
         Ok(self.stream.as_mut().expect("stream initialized above"))
+    }
+
+    pub async fn try_connect_brief(&mut self, connect_timeout: Duration) -> bool {
+        if self.stream.is_some() {
+            return true;
+        }
+        if self.connect_raw(connect_timeout).await.is_err() {
+            return false;
+        }
+        if self.identity.is_some() && self.send_hello(connect_timeout).await.is_err() {
+            self.stream = None;
+            return false;
+        }
+        self.stream.is_some()
+    }
+
+    pub async fn close(&mut self) {
+        if let Some(mut stream) = self.stream.take() {
+            let _ = stream.close(None).await;
+        }
     }
 
     pub async fn call(&mut self, cmd: &str, params: &Value) -> Result<Value, BridgeError> {

@@ -690,3 +690,269 @@ async fn editor_mutate_scene_schema_documents_op_fields() {
         "value must accept any JSON type"
     );
 }
+
+#[tokio::test]
+async fn initialize_sets_identity_and_sends_bridge_hello_on_first_tool_call() {
+    let (url, mut rx) = spawn_mock_ws_server(|cmd, _params| {
+        if cmd == "bridge.hello" {
+            Ok(json!({ "accepted": true }))
+        } else {
+            Ok(json!({ "godot_version": "4.4.1" }))
+        }
+    })
+    .await;
+
+    let mut server = McpServer::new(WsClient::new(url));
+
+    // Verify extract_client_identity fallback chain without mutating process env
+    let fallback_env = McpServer::extract_client_identity(None, Some("pi-custom"));
+    assert_eq!(fallback_env.client_name, "pi-custom");
+    assert_eq!(fallback_env.client_version, None);
+
+    let fallback_default = McpServer::extract_client_identity(Some(&json!({})), Some("  "));
+    assert_eq!(fallback_default.client_name, "mcp-client");
+
+    // initialize must NOT connect to WS
+    let init_resp = server
+        .handle_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "clientInfo": { "name": "claude-code", "version": "2.1.0" }
+                }
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let init_json: Value = serde_json::from_str(&init_resp).unwrap();
+    assert_eq!(init_json["id"], 1);
+    assert!(!server.ws_client().is_connected());
+
+    // First tool call connects, sends bridge.hello, then sends godot.status
+    let call_resp = server
+        .handle_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "godot_status", "arguments": {} }
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let call_json: Value = serde_json::from_str(&call_resp).unwrap();
+    assert!(call_json["result"].get("isError").is_none());
+
+    let hello = rx.recv().await.unwrap();
+    assert_eq!(hello.cmd, "bridge.hello");
+    assert!(hello.id.starts_with("hello_"));
+    assert_eq!(hello.params["client_name"], "claude-code");
+    assert_eq!(hello.params["client_version"], "2.1.0");
+    assert_eq!(hello.params["proxy_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(hello.params["pid"], std::process::id());
+    assert!(hello.params["cwd"].as_str().is_some());
+
+    let status = rx.recv().await.unwrap();
+    assert_eq!(status.cmd, "godot.status");
+
+    // Subsequent call reuses existing connection without re-sending bridge.hello
+    let _ = server
+        .handle_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "godot_status", "arguments": {} }
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let status2 = rx.recv().await.unwrap();
+    assert_eq!(status2.cmd, "godot.status");
+}
+
+#[tokio::test]
+async fn unknown_command_for_bridge_hello_is_ignored_silently() {
+    let (url, mut rx) = spawn_mock_ws_server(|cmd, _params| {
+        if cmd == "bridge.hello" {
+            Err(json!({
+                "code": "UNKNOWN_COMMAND",
+                "message": "Unknown command: bridge.hello"
+            }))
+        } else {
+            Ok(json!({ "godot_version": "4.3.0" }))
+        }
+    })
+    .await;
+
+    let mut server = McpServer::new(WsClient::new(url));
+    server
+        .handle_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "clientInfo": { "name": "pi" } }
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+
+    let call_resp = server
+        .handle_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "godot_status", "arguments": {} }
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let call_json: Value = serde_json::from_str(&call_resp).unwrap();
+    assert!(
+        call_json["result"].get("isError").is_none(),
+        "tool call must succeed despite UNKNOWN_COMMAND on bridge.hello: {call_json}"
+    );
+    assert!(server.ws_client().is_connected());
+
+    let first = rx.recv().await.unwrap();
+    assert_eq!(first.cmd, "bridge.hello");
+    let second = rx.recv().await.unwrap();
+    assert_eq!(second.cmd, "godot.status");
+}
+
+#[tokio::test]
+async fn bridge_hello_socket_close_drops_stream_and_returns_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let mut ws = accept_async(stream).await.unwrap();
+            if let Some(Ok(Message::Text(_))) = ws.next().await {
+                let _ = ws.close(None).await;
+            }
+        }
+    });
+
+    let mut client = WsClient::with_timeout(url, Duration::from_secs(2));
+    client.set_client_identity(godot_bridge_mcp::ws_client::ClientIdentity {
+        client_name: "test".to_string(),
+        client_version: None,
+        proxy_version: "0.1.0".to_string(),
+        pid: 1,
+        cwd: None,
+    });
+    let err = client.call("godot.status", &json!({})).await.unwrap_err();
+    assert_eq!(err.code, "EDITOR_UNREACHABLE");
+    assert!(!client.is_connected());
+}
+
+#[tokio::test]
+async fn run_stdio_proactively_connects_when_godot_open_and_stays_resilient_when_closed() {
+    // 1. Godot open: notifications/initialized triggers bridge.hello immediately without any tools/call
+    let (url, mut rx) = spawn_mock_ws_server(|cmd, _params| {
+        if cmd == "bridge.hello" {
+            Ok(json!({ "accepted": true }))
+        } else {
+            Ok(json!({}))
+        }
+    })
+    .await;
+
+    let (client_in, server_in) = tokio::io::duplex(4096);
+    let (server_out, client_out) = tokio::io::duplex(4096);
+
+    let mut server = McpServer::new(WsClient::new(url));
+    let server_task = tokio::spawn(async move {
+        server
+            .run_stdio(BufReader::new(server_in), server_out)
+            .await
+            .unwrap();
+    });
+
+    let mut writer = client_in;
+    let mut reader = BufReader::new(client_out);
+
+    writer
+        .write_all(
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"pi\",\"version\":\"0.5\"}}}\n",
+        )
+        .await
+        .unwrap();
+
+    let mut init_line = String::new();
+    reader.read_line(&mut init_line).await.unwrap();
+    let init_json: Value = serde_json::from_str(&init_line).unwrap();
+    assert_eq!(init_json["id"], 1);
+
+    // No WS call should have happened on initialize alone
+    assert!(rx.try_recv().is_err());
+
+    writer
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .await
+        .unwrap();
+
+    // Expect proactive bridge.hello right after notifications/initialized
+    let hello = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("timed out waiting for proactive bridge.hello")
+        .expect("channel closed");
+    assert_eq!(hello.cmd, "bridge.hello");
+    assert_eq!(hello.params["client_name"], "pi");
+    assert_eq!(hello.params["client_version"], "0.5");
+
+    writer.shutdown().await.unwrap();
+    server_task.await.unwrap();
+
+    // 2. Godot closed: run_stdio handles initialize + notifications/initialized + ping cleanly
+    let closed_url = unused_ws_url().await;
+    let (client_in2, server_in2) = tokio::io::duplex(4096);
+    let (server_out2, client_out2) = tokio::io::duplex(4096);
+    let mut closed_server = McpServer::new(WsClient::new(closed_url));
+    let closed_task = tokio::spawn(async move {
+        closed_server
+            .run_stdio(BufReader::new(server_in2), server_out2)
+            .await
+            .unwrap();
+    });
+
+    let mut writer2 = client_in2;
+    let mut reader2 = BufReader::new(client_out2);
+    writer2
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n")
+        .await
+        .unwrap();
+    writer2
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .await
+        .unwrap();
+    writer2
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n")
+        .await
+        .unwrap();
+    writer2.shutdown().await.unwrap();
+
+    let mut l1 = String::new();
+    reader2.read_line(&mut l1).await.unwrap();
+    let j1: Value = serde_json::from_str(&l1).unwrap();
+    assert_eq!(j1["id"], 1);
+
+    let mut l2 = String::new();
+    reader2.read_line(&mut l2).await.unwrap();
+    let j2: Value = serde_json::from_str(&l2).unwrap();
+    assert_eq!(j2["id"], 2);
+    assert_eq!(j2["result"], json!({}));
+
+    closed_task.await.unwrap();
+}

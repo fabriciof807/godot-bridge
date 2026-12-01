@@ -1,10 +1,14 @@
 use crate::tools::{ContentBlock, ToolRegistry};
-use crate::ws_client::{BridgeError, WsClient};
+use crate::ws_client::{BridgeError, ClientIdentity, WsClient};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::{Instant, MissedTickBehavior};
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
+const PROACTIVE_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+const RECONNECT_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcRequest {
@@ -27,6 +31,7 @@ struct CallToolResult {
 pub struct McpServer {
     registry: ToolRegistry,
     ws_client: WsClient,
+    initialized: bool,
 }
 
 impl McpServer {
@@ -34,6 +39,7 @@ impl McpServer {
         Self {
             registry: ToolRegistry::new(),
             ws_client,
+            initialized: false,
         }
     }
 
@@ -45,25 +51,79 @@ impl McpServer {
         &self.ws_client
     }
 
+    pub fn extract_client_identity(params: Option<&Value>, env_client: Option<&str>) -> ClientIdentity {
+        let client_info = params.and_then(|p| p.get("clientInfo"));
+        let client_name = client_info
+            .and_then(|ci| ci.get("name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                env_client
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_else(|| "mcp-client".to_string());
+
+        let client_version = client_info
+            .and_then(|ci| ci.get("version"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        ClientIdentity {
+            client_name,
+            client_version,
+            proxy_version: env!("CARGO_PKG_VERSION").to_string(),
+            pid: std::process::id(),
+            cwd: std::env::current_dir()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned()),
+        }
+    }
+
     pub async fn run_stdio<R, W>(&mut self, mut reader: R, mut writer: W) -> std::io::Result<()>
     where
         R: AsyncBufRead + Unpin,
         W: AsyncWrite + Unpin,
     {
         let mut line = String::new();
-        loop {
-            line.clear();
-            let bytes = reader.read_line(&mut line).await?;
-            if bytes == 0 {
-                break;
-            }
+        let mut reconnect_tick =
+            tokio::time::interval_at(Instant::now() + RECONNECT_INTERVAL, RECONNECT_INTERVAL);
+        reconnect_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
-            if let Some(resp) = self.handle_line(&line).await {
-                writer.write_all(resp.as_bytes()).await?;
-                writer.write_all(b"\n").await?;
-                writer.flush().await?;
+        loop {
+            tokio::select! {
+                read_res = reader.read_line(&mut line) => {
+                    let bytes = read_res?;
+                    if bytes == 0 {
+                        break;
+                    }
+
+                    let is_notif_initialized = is_notifications_initialized(&line);
+                    if let Some(resp) = self.handle_line(&line).await {
+                        writer.write_all(resp.as_bytes()).await?;
+                        writer.write_all(b"\n").await?;
+                        writer.flush().await?;
+                    }
+                    line.clear();
+
+                    if is_notif_initialized && self.initialized && !self.ws_client.is_connected() {
+                        let _ = self.ws_client.try_connect_brief(PROACTIVE_CONNECT_TIMEOUT).await;
+                    }
+                }
+                _ = reconnect_tick.tick() => {
+                    if self.initialized && !self.ws_client.is_connected() {
+                        let _ = self.ws_client.try_connect_brief(PROACTIVE_CONNECT_TIMEOUT).await;
+                    }
+                }
             }
         }
+
+        self.ws_client.close().await;
         Ok(())
     }
 
@@ -89,6 +149,12 @@ impl McpServer {
         match req.method.as_str() {
             "initialize" => {
                 let req_id = id?;
+                let env_client = std::env::var("GODOT_BRIDGE_CLIENT").ok();
+                let identity =
+                    Self::extract_client_identity(req.params.as_ref(), env_client.as_deref());
+                self.ws_client.set_client_identity(identity);
+                self.initialized = true;
+
                 let protocol_version = req
                     .params
                     .as_ref()
@@ -202,6 +268,16 @@ impl McpServer {
         });
         json_rpc_ok(req_id, value)
     }
+}
+
+fn is_notifications_initialized(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    serde_json::from_str::<JsonRpcRequest>(trimmed)
+        .map(|req| req.method == "notifications/initialized")
+        .unwrap_or(false)
 }
 
 fn error_call_result(err: &BridgeError) -> CallToolResult {

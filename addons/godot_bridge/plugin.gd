@@ -10,19 +10,34 @@ const BIND_HOST := "127.0.0.1"
 const MAX_WS_BUFFER := 4 * 1024 * 1024
 const AUTOLOAD_NAME := "GodotBridgeProbe"
 const AUTOLOAD_PATH := "res://addons/godot_bridge/runtime/runtime_probe.gd"
+const SETTING_PORT := "godot_bridge/port"
+const SETTING_AUTO_START := "godot_bridge/auto_start"
+const SETTING_BINARY_PATH := "godot_bridge/binary_path"
 
 const CommandRegistryScript := preload("res://addons/godot_bridge/shared/command_registry.gd")
 const VariantCodecScript := preload("res://addons/godot_bridge/shared/variant_codec.gd")
 const DebuggerBridgeScript := preload("res://addons/godot_bridge/debugger_bridge.gd")
 const MutateOpsSchemaScript := preload("res://addons/godot_bridge/shared/mutate_ops_schema.gd")
+const PeerTrackerScript := preload("res://addons/godot_bridge/peer_tracker.gd")
+const BridgePanelScript := preload("res://addons/godot_bridge/ui/bridge_panel.gd")
+
+signal server_state_changed(status: Dictionary)
 
 var _tcp_server: TCPServer = TCPServer.new()
-var _peers: Array[WebSocketPeer] = []
+var _peer_tracker: PeerTrackerScript = PeerTrackerScript.new()
 var _registry = null
 var _debugger_bridge = null
+var _server_state: String = "stopped"
+var _last_server_error: int = OK
+var _current_port: int = PORT
+var _panel = null
+var _bottom_button: Button = null
 
 
 func _enter_tree() -> void:
+	_init_editor_settings()
+	_current_port = get_configured_port()
+
 	add_autoload_singleton(AUTOLOAD_NAME, AUTOLOAD_PATH)
 
 	_debugger_bridge = DebuggerBridgeScript.new()
@@ -31,18 +46,36 @@ func _enter_tree() -> void:
 	_registry = CommandRegistryScript.new()
 	_register_commands()
 
-	var err := _tcp_server.listen(PORT, BIND_HOST)
-	if err != OK:
-		push_error("[GodotBridge] Failed to listen on %s:%d (error %d)" % [BIND_HOST, PORT, err])
+	if not _peer_tracker.peers_changed.is_connected(_on_peers_changed):
+		_peer_tracker.peers_changed.connect(_on_peers_changed)
+
+	if get_auto_start():
+		start_server(_current_port)
+	else:
+		_server_state = "stopped"
+		_last_server_error = OK
+
+	_panel = BridgePanelScript.new()
+	_panel.setup(self)
+	_bottom_button = add_control_to_bottom_panel(_panel, "Godot Bridge")
+	add_tool_menu_item("Godot Bridge", _on_open_bridge_panel)
+	_update_bottom_button()
 
 
 func _exit_tree() -> void:
-	for ws in _peers:
-		ws.close()
-	_peers.clear()
+	remove_tool_menu_item("Godot Bridge")
 
-	if _tcp_server.is_listening():
-		_tcp_server.stop()
+	if _peer_tracker != null and _peer_tracker.peers_changed.is_connected(_on_peers_changed):
+		_peer_tracker.peers_changed.disconnect(_on_peers_changed)
+
+	if _panel != null:
+		remove_control_from_bottom_panel(_panel)
+		_panel.shutdown()
+		_panel.queue_free()
+		_panel = null
+		_bottom_button = null
+
+	stop_server()
 
 	if _debugger_bridge != null:
 		_debugger_bridge.clear_all()
@@ -52,19 +85,181 @@ func _exit_tree() -> void:
 	remove_autoload_singleton(AUTOLOAD_NAME)
 
 
-func _process(_delta: float) -> void:
-	while _tcp_server.is_connection_available():
-		var tcp := _tcp_server.take_connection()
-		if tcp != null:
-			var ws := WebSocketPeer.new()
-			ws.inbound_buffer_size = MAX_WS_BUFFER
-			ws.outbound_buffer_size = MAX_WS_BUFFER
-			if ws.accept_stream(tcp) == OK:
-				_peers.append(ws)
+func start_server(port: int = -1) -> int:
+	if port > 0:
+		_current_port = clampi(port, 1024, 65535)
+	else:
+		_current_port = clampi(_current_port, 1024, 65535)
 
-	var i := _peers.size() - 1
-	while i >= 0:
-		var ws: WebSocketPeer = _peers[i]
+	if _tcp_server.is_listening():
+		_tcp_server.stop()
+
+	var err := _tcp_server.listen(_current_port, BIND_HOST)
+	_last_server_error = err
+	if err == OK:
+		_server_state = "listening"
+	else:
+		_server_state = "error"
+		push_error("[GodotBridge] Failed to listen on %s:%d (error %d)" % [BIND_HOST, _current_port, err])
+
+	_update_bottom_button()
+	server_state_changed.emit(get_server_status())
+	return err
+
+
+func stop_server() -> void:
+	if _peer_tracker != null:
+		_peer_tracker.disconnect_all()
+
+	if _tcp_server.is_listening():
+		_tcp_server.stop()
+
+	_server_state = "stopped"
+	_last_server_error = OK
+	_update_bottom_button()
+	server_state_changed.emit(get_server_status())
+
+
+func restart_server(port: int = -1) -> int:
+	var target_port := clampi(port, 1024, 65535) if port > 0 else _current_port
+	stop_server()
+	return start_server(target_port)
+
+
+func get_server_status() -> Dictionary:
+	return {
+		"state": _server_state,
+		"port": _current_port,
+		"host": BIND_HOST,
+		"url": "ws://%s:%d" % [BIND_HOST, _current_port],
+		"error_code": _last_server_error,
+		"peer_count": _peer_tracker.peer_count() if _peer_tracker != null else 0,
+	}
+
+
+func get_peer_tracker() -> PeerTrackerScript:
+	return _peer_tracker
+
+
+func get_debugger_bridge():
+	return _debugger_bridge
+
+
+func get_configured_port() -> int:
+	var settings := _get_editor_settings()
+	if settings != null and settings.has_setting(SETTING_PORT):
+		return clampi(int(settings.get_setting(SETTING_PORT)), 1024, 65535)
+	return PORT
+
+
+func set_configured_port(port: int) -> void:
+	var clamped := clampi(port, 1024, 65535)
+	var settings := _get_editor_settings()
+	if settings != null:
+		settings.set_setting(SETTING_PORT, clamped)
+	if _server_state != "listening":
+		_current_port = clamped
+
+
+func get_auto_start() -> bool:
+	var settings := _get_editor_settings()
+	if settings != null and settings.has_setting(SETTING_AUTO_START):
+		return bool(settings.get_setting(SETTING_AUTO_START))
+	return true
+
+
+func set_auto_start(enabled: bool) -> void:
+	var settings := _get_editor_settings()
+	if settings != null:
+		settings.set_setting(SETTING_AUTO_START, enabled)
+
+
+func get_binary_path_setting() -> String:
+	var settings := _get_editor_settings()
+	if settings != null and settings.has_setting(SETTING_BINARY_PATH):
+		return str(settings.get_setting(SETTING_BINARY_PATH))
+	return ""
+
+
+func set_binary_path_setting(path: String) -> void:
+	var settings := _get_editor_settings()
+	if settings != null:
+		settings.set_setting(SETTING_BINARY_PATH, path)
+
+
+func _init_editor_settings() -> void:
+	var settings := _get_editor_settings()
+	if settings == null:
+		return
+	if not settings.has_setting(SETTING_PORT):
+		settings.set_setting(SETTING_PORT, PORT)
+	settings.set_initial_value(SETTING_PORT, PORT, false)
+	settings.add_property_info({
+		"name": SETTING_PORT,
+		"type": TYPE_INT,
+		"hint": PROPERTY_HINT_RANGE,
+		"hint_string": "1024,65535,1",
+	})
+
+	if not settings.has_setting(SETTING_AUTO_START):
+		settings.set_setting(SETTING_AUTO_START, true)
+	settings.set_initial_value(SETTING_AUTO_START, true, false)
+
+	if not settings.has_setting(SETTING_BINARY_PATH):
+		settings.set_setting(SETTING_BINARY_PATH, "")
+	settings.set_initial_value(SETTING_BINARY_PATH, "", false)
+	settings.add_property_info({
+		"name": SETTING_BINARY_PATH,
+		"type": TYPE_STRING,
+		"hint": PROPERTY_HINT_GLOBAL_FILE,
+		"hint_string": "",
+	})
+
+
+func _get_editor_settings() -> EditorSettings:
+	if Engine.is_editor_hint():
+		return EditorInterface.get_editor_settings()
+	return null
+
+
+func _on_peers_changed() -> void:
+	_update_bottom_button()
+
+
+func _on_open_bridge_panel() -> void:
+	if _panel != null:
+		make_bottom_panel_item_visible(_panel)
+
+
+func _update_bottom_button() -> void:
+	if _bottom_button == null:
+		return
+	var count := _peer_tracker.peer_count() if _peer_tracker != null else 0
+	match _server_state:
+		"listening":
+			_bottom_button.text = "Godot Bridge ● %d" % count
+		"error":
+			_bottom_button.text = "Godot Bridge !"
+		_:
+			_bottom_button.text = "Godot Bridge ○"
+
+
+func _process(_delta: float) -> void:
+	if _tcp_server.is_listening():
+		while _tcp_server.is_connection_available():
+			var tcp := _tcp_server.take_connection()
+			if tcp != null:
+				var ws := WebSocketPeer.new()
+				ws.inbound_buffer_size = MAX_WS_BUFFER
+				ws.outbound_buffer_size = MAX_WS_BUFFER
+				if ws.accept_stream(tcp) == OK:
+					_peer_tracker.add_peer(ws)
+
+	var peers := _peer_tracker.list_peers()
+	for peer in peers:
+		var ws: WebSocketPeer = peer.get("ws", null) as WebSocketPeer
+		if ws == null:
+			continue
 		ws.poll()
 		var state := ws.get_ready_state()
 		if state == WebSocketPeer.STATE_OPEN:
@@ -73,8 +268,7 @@ func _process(_delta: float) -> void:
 				if ws.was_string_packet():
 					_handle_ws_message(ws, pkt.get_string_from_utf8())
 		elif state == WebSocketPeer.STATE_CLOSED:
-			_peers.remove_at(i)
-		i -= 1
+			_peer_tracker.remove_peer(ws)
 
 	if _debugger_bridge != null:
 		_debugger_bridge.poll(Time.get_ticks_msec())
@@ -99,7 +293,28 @@ func _handle_ws_message(ws: WebSocketPeer, text: String) -> void:
 		return
 	var params: Dictionary = raw_params
 
+	if cmd == "bridge.hello":
+		var peer_id := _peer_tracker.update_hello(ws, params)
+		var ver := Engine.get_version_info()
+		var version_str := "%d.%d.%d" % [int(ver["major"]), int(ver["minor"]), int(ver["patch"])]
+		var project_name := str(ProjectSettings.get_setting("application/config/name", ""))
+		if ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+			ws.send_text(JSON.stringify({
+				"id": req_id,
+				"ok": true,
+				"result": {
+					"peer_id": peer_id,
+					"godot_version": version_str,
+					"project_name": project_name,
+				},
+			}))
+		return
+
+	var started_ms := Time.get_ticks_msec()
 	var respond := func(ok: bool, payload: Dictionary) -> void:
+		var duration_ms := Time.get_ticks_msec() - started_ms
+		var err_code := "" if ok else str(payload.get("code", "ERROR"))
+		_peer_tracker.record_activity(ws, cmd, duration_ms, ok, err_code)
 		if ws.get_ready_state() != WebSocketPeer.STATE_OPEN:
 			return
 		var resp := {"id": req_id, "ok": ok}

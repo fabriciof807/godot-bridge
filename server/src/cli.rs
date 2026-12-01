@@ -1,13 +1,23 @@
+use crate::ws_client::{resolve_bridge_url, ClientIdentity, WsClient};
 use include_dir::{include_dir, Dir};
+use serde::Serialize;
 use serde_json::{json, Map, Value};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 static ADDON_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../addons/godot_bridge");
 
 const PLUGIN_CFG_RESOURCE: &str = "res://addons/godot_bridge/plugin.cfg";
 const SERVER_NAME: &str = "godot-bridge";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigScope {
+    Project,
+    Global,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -21,6 +31,17 @@ pub enum Command {
     McpConfig {
         client: McpClient,
         write_dir: Option<PathBuf>,
+        scope: ConfigScope,
+        port: Option<u16>,
+        remove: bool,
+    },
+    AgentsDetect {
+        project_dir: Option<PathBuf>,
+        json: bool,
+    },
+    Doctor {
+        url: Option<String>,
+        json: bool,
     },
 }
 
@@ -31,6 +52,9 @@ pub enum McpClient {
     Gemini,
     Opencode,
     Cursor,
+    Pi,
+    AntigravityCli,
+    AntigravityDesktop,
     Generic,
 }
 
@@ -42,20 +66,99 @@ impl McpClient {
             "gemini" => Ok(Self::Gemini),
             "opencode" => Ok(Self::Opencode),
             "cursor" => Ok(Self::Cursor),
+            "pi" => Ok(Self::Pi),
+            "antigravity-cli" | "agy" => Ok(Self::AntigravityCli),
+            "antigravity-desktop" => Ok(Self::AntigravityDesktop),
             "generic" => Ok(Self::Generic),
             other => Err(format!(
-                "Unknown MCP client '{other}'. Expected one of: claude, codex, gemini, opencode, cursor, generic."
+                "Unknown MCP client '{other}'. Expected one of: claude, cursor, codex, opencode, pi, antigravity-cli, antigravity-desktop, gemini, generic."
             )),
         }
     }
 
-    pub fn project_config_rel_path(self) -> &'static str {
+    pub fn id(self) -> &'static str {
         match self {
-            Self::Claude | Self::Generic => ".mcp.json",
-            Self::Cursor => ".cursor/mcp.json",
-            Self::Gemini => ".gemini/settings.json",
-            Self::Opencode => "opencode.json",
-            Self::Codex => ".codex/config.toml",
+            Self::Claude => "claude",
+            Self::Cursor => "cursor",
+            Self::Codex => "codex",
+            Self::Opencode => "opencode",
+            Self::Pi => "pi",
+            Self::AntigravityCli => "antigravity-cli",
+            Self::AntigravityDesktop => "antigravity-desktop",
+            Self::Gemini => "gemini",
+            Self::Generic => "generic",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Cursor => "Cursor",
+            Self::Codex => "Codex",
+            Self::Opencode => "OpenCode",
+            Self::Pi => "Pi",
+            Self::AntigravityCli => "Antigravity CLI",
+            Self::AntigravityDesktop => "Antigravity Desktop",
+            Self::Gemini => "Gemini CLI",
+            Self::Generic => "Generic",
+        }
+    }
+
+    pub fn supports_project_scope(self) -> bool {
+        !matches!(self, Self::AntigravityCli | Self::AntigravityDesktop)
+    }
+
+    pub fn project_config_rel_path(self) -> Option<&'static str> {
+        match self {
+            Self::Claude | Self::Generic => Some(".mcp.json"),
+            Self::Cursor => Some(".cursor/mcp.json"),
+            Self::Gemini => Some(".gemini/settings.json"),
+            Self::Opencode => Some("opencode.json"),
+            Self::Codex => Some(".codex/config.toml"),
+            Self::Pi => Some(".pi/mcp.json"),
+            Self::AntigravityCli | Self::AntigravityDesktop => None,
+        }
+    }
+
+    pub fn global_config_path(self, home: &Path) -> Option<PathBuf> {
+        match self {
+            Self::Claude => Some(home.join(".claude.json")),
+            Self::Cursor => Some(home.join(".cursor").join("mcp.json")),
+            Self::Codex => Some(home.join(".codex").join("config.toml")),
+            Self::Opencode => Some(home.join(".config").join("opencode").join("opencode.json")),
+            Self::Gemini => Some(home.join(".gemini").join("settings.json")),
+            Self::Pi => Some(home.join(".pi").join("agent").join("mcp.json")),
+            Self::AntigravityCli => Some(home.join(".gemini").join("config").join("mcp_config.json")),
+            Self::AntigravityDesktop => {
+                let antigravity_path = home
+                    .join(".gemini")
+                    .join("antigravity")
+                    .join("mcp_config.json");
+                if antigravity_path.exists() {
+                    Some(antigravity_path)
+                } else {
+                    Some(home.join(".gemini").join("config").join("mcp_config.json"))
+                }
+            }
+            Self::Generic => None,
+        }
+    }
+
+    pub fn connect_hint(self) -> &'static str {
+        match self {
+            Self::Claude => "Restart Claude Code (or run /mcp) — it will connect automatically.",
+            Self::Cursor => "Enable godot-bridge in Cursor MCP settings or restart Cursor.",
+            Self::Codex => "Restart Codex CLI — it will connect automatically.",
+            Self::Opencode => "Restart OpenCode — it will connect automatically.",
+            Self::Pi => "Restart Pi or reload MCP servers — it will connect automatically.",
+            Self::AntigravityCli => {
+                "Restart Antigravity CLI (agy) — it will connect automatically."
+            }
+            Self::AntigravityDesktop => {
+                "Reload MCP servers in Antigravity Desktop — it will connect automatically."
+            }
+            Self::Gemini => "Restart Gemini CLI — it will connect automatically.",
+            Self::Generic => "Restart your MCP client — it will connect automatically.",
         }
     }
 }
@@ -69,25 +172,46 @@ Thin MCP stdio-to-WebSocket proxy and setup CLI for Godot 4 Live Bridge
 USAGE:
     godot-bridge-mcp                                  Start MCP stdio proxy (default)
     godot-bridge-mcp install-addon <PROJECT> [--force]
-    godot-bridge-mcp mcp-config <CLIENT> [--write <DIR>]
+    godot-bridge-mcp mcp-config <CLIENT> [--write <DIR>] [--scope project|global] [--port <PORT>] [--remove]
+    godot-bridge-mcp agents detect [--project <DIR>] [--json]
+    godot-bridge-mcp doctor [--url <WS_URL>] [--json]
     godot-bridge-mcp --help | -h
     godot-bridge-mcp --version | -V
 
 SUBCOMMANDS:
-    install-addon <PROJECT>
+    install-addon <PROJECT> [--force]
         Embeds and installs addons/godot_bridge into <PROJECT>/addons/godot_bridge/
         and enables it in <PROJECT>/project.godot under [editor_plugins].
         Idempotent when files match; pass --force to overwrite modified files.
 
-    mcp-config <CLIENT> [--write <DIR>]
-        Prints the MCP configuration snippet for <CLIENT> pointing to this binary.
-        Supported clients: claude, codex, gemini, opencode, cursor, generic.
-        With --write <DIR>, merges the config into <DIR>'s project config file:
-          claude, generic -> .mcp.json
-          cursor          -> .cursor/mcp.json
-          gemini          -> .gemini/settings.json
-          opencode        -> opencode.json
-          codex           -> .codex/config.toml
+    mcp-config <CLIENT> [--write <DIR>] [--scope project|global] [--port <PORT>] [--remove]
+        Prints or writes the MCP configuration for <CLIENT> pointing to this binary.
+        Supported clients: claude, cursor, codex, opencode, pi, antigravity-cli (agy),
+                           antigravity-desktop, gemini, generic.
+        With --write <DIR>, merges into <DIR>'s project config (or global config when
+        --scope global is set or the client is global-only). Without --write or
+        --remove, prints the snippet to stdout.
+        With --port <PORT> (when != 6080), injects GODOT_BRIDGE_PORT into the entry env.
+        With --remove, removes only godot-bridge from the target config (idempotent).
+
+        Config targets (project / global):
+          claude              -> .mcp.json                 / ~/.claude.json
+          cursor              -> .cursor/mcp.json          / ~/.cursor/mcp.json
+          codex               -> .codex/config.toml        / ~/.codex/config.toml
+          opencode            -> opencode.json             / ~/.config/opencode/opencode.json
+          pi                  -> .pi/mcp.json              / ~/.pi/agent/mcp.json
+          antigravity-cli     -> (global only)             / ~/.gemini/config/mcp_config.json
+          antigravity-desktop -> (global only)             / ~/.gemini/antigravity/mcp_config.json or ~/.gemini/config/mcp_config.json
+          gemini              -> .gemini/settings.json     / ~/.gemini/settings.json
+          generic             -> .mcp.json                 / (none)
+
+    agents detect [--project <DIR>] [--json]
+        Detects installed AI coding agents and checks whether godot-bridge is
+        configured at project and/or global scope.
+
+    doctor [--url <WS_URL>] [--json]
+        Connects to the live Godot Bridge WebSocket, sends bridge.hello + godot.status,
+        and reports connectivity, latency, and editor state.
 "
     )
 }
@@ -114,6 +238,8 @@ where
         "-V" | "--version" | "version" => Ok(Command::Version),
         "install-addon" => parse_install_addon(&rest[1..]),
         "mcp-config" => parse_mcp_config(&rest[1..]),
+        "agents" => parse_agents(&rest[1..]),
+        "doctor" => parse_doctor(&rest[1..]),
         unknown => Err(format!(
             "Unknown argument '{unknown}'. Run 'godot-bridge-mcp --help' for usage."
         )),
@@ -153,6 +279,9 @@ fn parse_install_addon(args: &[String]) -> Result<Command, String> {
 fn parse_mcp_config(args: &[String]) -> Result<Command, String> {
     let mut client: Option<McpClient> = None;
     let mut write_dir: Option<PathBuf> = None;
+    let mut explicit_scope: Option<ConfigScope> = None;
+    let mut port: Option<u16> = None;
+    let mut remove = false;
     let mut i = 0;
 
     while i < args.len() {
@@ -164,6 +293,41 @@ fn parse_mcp_config(args: &[String]) -> Result<Command, String> {
                     return Err("Missing <DIR> after --write.".to_string());
                 }
                 write_dir = Some(PathBuf::from(&args[i]));
+            }
+            "--scope" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err("Missing <project|global> after --scope.".to_string());
+                }
+                explicit_scope = Some(match args[i].to_ascii_lowercase().as_str() {
+                    "project" => ConfigScope::Project,
+                    "global" => ConfigScope::Global,
+                    other => {
+                        return Err(format!(
+                            "Unknown scope '{other}'. Expected 'project' or 'global'."
+                        ));
+                    }
+                });
+            }
+            "--port" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err("Missing <PORT> after --port.".to_string());
+                }
+                let parsed = args[i]
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|&p| p > 0)
+                    .ok_or_else(|| {
+                        format!(
+                            "Invalid port '{}'. Expected an integer between 1 and 65535.",
+                            args[i]
+                        )
+                    })?;
+                port = Some(parsed);
+            }
+            "--remove" => {
+                remove = true;
             }
             flag if flag.starts_with('-') => {
                 return Err(format!("Unknown flag '{flag}' for mcp-config."));
@@ -179,11 +343,100 @@ fn parse_mcp_config(args: &[String]) -> Result<Command, String> {
     }
 
     let client = client.ok_or_else(|| {
-        "Missing <CLIENT>. Usage: godot-bridge-mcp mcp-config <claude|codex|gemini|opencode|cursor|generic> [--write <DIR>]"
+        "Missing <CLIENT>. Usage: godot-bridge-mcp mcp-config <CLIENT> [--write <DIR>] [--scope project|global] [--port <PORT>] [--remove]"
             .to_string()
     })?;
 
-    Ok(Command::McpConfig { client, write_dir })
+    let scope = if !client.supports_project_scope() {
+        ConfigScope::Global
+    } else if let Some(s) = explicit_scope {
+        s
+    } else {
+        ConfigScope::Project
+    };
+
+    Ok(Command::McpConfig {
+        client,
+        write_dir,
+        scope,
+        port,
+        remove,
+    })
+}
+
+fn parse_agents(args: &[String]) -> Result<Command, String> {
+    if args.is_empty() {
+        return Err("Missing subcommand for 'agents'. Expected: detect".to_string());
+    }
+    match args[0].as_str() {
+        "-h" | "--help" => Ok(Command::Help),
+        "detect" => parse_agents_detect(&args[1..]),
+        other => Err(format!(
+            "Unknown subcommand 'agents {other}'. Expected: agents detect"
+        )),
+    }
+}
+
+fn parse_agents_detect(args: &[String]) -> Result<Command, String> {
+    let mut project_dir: Option<PathBuf> = None;
+    let mut json = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--json" => json = true,
+            "--project" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err("Missing <DIR> after --project.".to_string());
+                }
+                project_dir = Some(PathBuf::from(&args[i]));
+            }
+            flag if flag.starts_with('-') => {
+                return Err(format!("Unknown flag '{flag}' for agents detect."));
+            }
+            arg => {
+                return Err(format!(
+                    "Unexpected positional argument '{arg}' for agents detect. Use --project <DIR>."
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    Ok(Command::AgentsDetect { project_dir, json })
+}
+
+fn parse_doctor(args: &[String]) -> Result<Command, String> {
+    let mut url: Option<String> = None;
+    let mut json = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--json" => json = true,
+            "--url" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err("Missing <WS_URL> after --url.".to_string());
+                }
+                url = Some(args[i].clone());
+            }
+            flag if flag.starts_with('-') => {
+                return Err(format!("Unknown flag '{flag}' for doctor."));
+            }
+            arg => {
+                return Err(format!(
+                    "Unexpected positional argument '{arg}' for doctor. Use --url <WS_URL>."
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    Ok(Command::Doctor { url, json })
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -388,44 +641,91 @@ fn parse_packed_string_array(line: &str) -> Vec<String> {
     items
 }
 
-pub fn render_mcp_config(client: McpClient, binary_path: &Path) -> String {
-    let bin = binary_path.to_string_lossy();
+fn build_json_entry(client: McpClient, binary_path: &Path, port: Option<u16>) -> Value {
+    let bin = binary_path.to_string_lossy().into_owned();
+    let env_port = port.filter(|&p| p != 6080);
     match client {
-        McpClient::Claude => serde_json::to_string_pretty(&json!({
-            "mcpServers": {
-                SERVER_NAME: {
-                    "type": "stdio",
-                    "command": bin,
-                    "args": []
-                }
+        McpClient::Claude => {
+            let mut entry = json!({
+                "type": "stdio",
+                "command": bin,
+                "args": []
+            });
+            if let Some(p) = env_port {
+                entry["env"] = json!({ "GODOT_BRIDGE_PORT": p.to_string() });
             }
-        }))
-        .expect("valid json"),
-        McpClient::Generic | McpClient::Cursor | McpClient::Gemini => {
+            entry
+        }
+        McpClient::Opencode => {
+            let mut entry = json!({
+                "type": "local",
+                "command": [bin],
+                "enabled": true
+            });
+            if let Some(p) = env_port {
+                entry["environment"] = json!({ "GODOT_BRIDGE_PORT": p.to_string() });
+            }
+            entry
+        }
+        McpClient::Generic
+        | McpClient::Cursor
+        | McpClient::Gemini
+        | McpClient::Pi
+        | McpClient::AntigravityCli
+        | McpClient::AntigravityDesktop => {
+            let mut entry = json!({
+                "command": bin,
+                "args": []
+            });
+            if let Some(p) = env_port {
+                entry["env"] = json!({ "GODOT_BRIDGE_PORT": p.to_string() });
+            }
+            entry
+        }
+        McpClient::Codex => unreachable!("Codex uses TOML, not JSON"),
+    }
+}
+
+pub fn render_mcp_config(client: McpClient, binary_path: &Path) -> String {
+    render_mcp_config_with_port(client, binary_path, None)
+}
+
+pub fn render_mcp_config_with_port(
+    client: McpClient,
+    binary_path: &Path,
+    port: Option<u16>,
+) -> String {
+    let bin = binary_path.to_string_lossy();
+    let env_port = port.filter(|&p| p != 6080);
+    match client {
+        McpClient::Codex => {
+            let escaped = escape_toml_basic_string(&bin);
+            let mut out = format!("[mcp_servers.{SERVER_NAME}]\ncommand = \"{escaped}\"\nargs = []");
+            if let Some(p) = env_port {
+                out.push_str(&format!(
+                    "\n\n[mcp_servers.{SERVER_NAME}.env]\nGODOT_BRIDGE_PORT = \"{p}\""
+                ));
+            }
+            out
+        }
+        McpClient::Opencode => {
+            let entry = build_json_entry(client, binary_path, port);
             serde_json::to_string_pretty(&json!({
-                "mcpServers": {
-                    SERVER_NAME: {
-                        "command": bin,
-                        "args": []
-                    }
+                "$schema": "https://opencode.ai/config.json",
+                "mcp": {
+                    SERVER_NAME: entry
                 }
             }))
             .expect("valid json")
         }
-        McpClient::Opencode => serde_json::to_string_pretty(&json!({
-            "$schema": "https://opencode.ai/config.json",
-            "mcp": {
-                SERVER_NAME: {
-                    "type": "local",
-                    "command": [bin],
-                    "enabled": true
+        _ => {
+            let entry = build_json_entry(client, binary_path, port);
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    SERVER_NAME: entry
                 }
-            }
-        }))
-        .expect("valid json"),
-        McpClient::Codex => {
-            let escaped = escape_toml_basic_string(&bin);
-            format!("[mcp_servers.{SERVER_NAME}]\ncommand = \"{escaped}\"\nargs = []")
+            }))
+            .expect("valid json")
         }
     }
 }
@@ -434,12 +734,65 @@ fn escape_toml_basic_string(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+pub fn resolve_mcp_config_target(
+    client: McpClient,
+    scope: ConfigScope,
+    write_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let effective_scope = if !client.supports_project_scope() {
+        ConfigScope::Global
+    } else {
+        scope
+    };
+
+    match effective_scope {
+        ConfigScope::Project => {
+            let dir = write_dir.ok_or_else(|| {
+                "Project scope requires --write <DIR> (or use --scope global).".to_string()
+            })?;
+            let rel = client.project_config_rel_path().ok_or_else(|| {
+                format!(
+                    "Client '{}' does not support project-scoped config.",
+                    client.id()
+                )
+            })?;
+            Ok(dir.join(rel))
+        }
+        ConfigScope::Global => {
+            let home = home_dir.ok_or_else(|| {
+                "Cannot determine user home directory for global MCP config.".to_string()
+            })?;
+            client.global_config_path(home).ok_or_else(|| {
+                format!(
+                    "Client '{}' does not have a standard global config path.",
+                    client.id()
+                )
+            })
+        }
+    }
+}
+
 pub fn write_mcp_config(
     client: McpClient,
     dir: &Path,
     binary_path: &Path,
 ) -> Result<PathBuf, String> {
-    let target = dir.join(client.project_config_rel_path());
+    let rel = client.project_config_rel_path().ok_or_else(|| {
+        format!(
+            "Client '{}' does not support project-scoped config.",
+            client.id()
+        )
+    })?;
+    write_mcp_config_at(client, &dir.join(rel), binary_path, None)
+}
+
+pub fn write_mcp_config_at(
+    client: McpClient,
+    target: &Path,
+    binary_path: &Path,
+    port: Option<u16>,
+) -> Result<PathBuf, String> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create directory '{}': {e}", parent.display()))?;
@@ -447,7 +800,7 @@ pub fn write_mcp_config(
 
     let existing = if target.exists() {
         Some(
-            fs::read_to_string(&target)
+            fs::read_to_string(target)
                 .map_err(|e| format!("Failed to read '{}': {e}", target.display()))?,
         )
     } else {
@@ -456,40 +809,56 @@ pub fn write_mcp_config(
 
     let output = match client {
         McpClient::Codex => {
-            let snippet = render_mcp_config(client, binary_path);
+            let snippet = render_mcp_config_with_port(client, binary_path, port);
             merge_codex_toml(existing.as_deref(), &snippet)
         }
         McpClient::Opencode => {
-            let bin = binary_path.to_string_lossy().into_owned();
-            let entry = json!({
-                "type": "local",
-                "command": [bin],
-                "enabled": true
-            });
+            let entry = build_json_entry(client, binary_path, port);
             merge_json_config(existing.as_deref(), "mcp", entry, true)?
         }
-        McpClient::Claude => {
-            let bin = binary_path.to_string_lossy().into_owned();
-            let entry = json!({
-                "type": "stdio",
-                "command": bin,
-                "args": []
-            });
-            merge_json_config(existing.as_deref(), "mcpServers", entry, false)?
-        }
-        McpClient::Generic | McpClient::Cursor | McpClient::Gemini => {
-            let bin = binary_path.to_string_lossy().into_owned();
-            let entry = json!({
-                "command": bin,
-                "args": []
-            });
+        _ => {
+            let entry = build_json_entry(client, binary_path, port);
             merge_json_config(existing.as_deref(), "mcpServers", entry, false)?
         }
     };
 
-    fs::write(&target, output)
+    fs::write(target, output)
         .map_err(|e| format!("Failed to write '{}': {e}", target.display()))?;
-    Ok(target)
+    Ok(target.to_path_buf())
+}
+
+pub fn remove_mcp_config(client: McpClient, dir: &Path) -> Result<bool, String> {
+    let rel = client.project_config_rel_path().ok_or_else(|| {
+        format!(
+            "Client '{}' does not support project-scoped config.",
+            client.id()
+        )
+    })?;
+    remove_mcp_config_at(client, &dir.join(rel))
+}
+
+pub fn remove_mcp_config_at(client: McpClient, target: &Path) -> Result<bool, String> {
+    if !target.exists() {
+        return Ok(false);
+    }
+
+    let raw = fs::read_to_string(target)
+        .map_err(|e| format!("Failed to read '{}': {e}", target.display()))?;
+    if raw.trim().is_empty() {
+        return Ok(false);
+    }
+
+    let (updated, removed) = match client {
+        McpClient::Codex => remove_codex_toml(&raw),
+        McpClient::Opencode => remove_json_config(&raw, "mcp")?,
+        _ => remove_json_config(&raw, "mcpServers")?,
+    };
+
+    if removed {
+        fs::write(target, updated)
+            .map_err(|e| format!("Failed to write '{}': {e}", target.display()))?;
+    }
+    Ok(removed)
 }
 
 fn merge_json_config(
@@ -533,12 +902,46 @@ fn merge_json_config(
     Ok(formatted)
 }
 
+fn remove_json_config(raw: &str, root_key: &str) -> Result<(String, bool), String> {
+    let parsed: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Existing config is not valid JSON: {e}"))?;
+    let mut root = match parsed {
+        Value::Object(map) => map,
+        _ => return Err("Existing JSON config root must be an object.".to_string()),
+    };
+
+    let Some(servers_val) = root.get_mut(root_key) else {
+        return Ok((raw.to_string(), false));
+    };
+    let servers_obj = servers_val
+        .as_object_mut()
+        .ok_or_else(|| format!("Existing '{root_key}' field must be a JSON object."))?;
+
+    if servers_obj.remove(SERVER_NAME).is_none() {
+        return Ok((raw.to_string(), false));
+    }
+
+    let mut formatted = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("Failed to serialize JSON config: {e}"))?;
+    formatted.push('\n');
+    Ok((formatted, true))
+}
+
+fn is_codex_server_header(trimmed: &str) -> bool {
+    trimmed == format!("[mcp_servers.{SERVER_NAME}]")
+        || trimmed == format!("[mcp_servers.\"{SERVER_NAME}\"]")
+}
+
+fn is_codex_server_subtable(trimmed: &str) -> bool {
+    trimmed.starts_with(&format!("[mcp_servers.{SERVER_NAME}."))
+        || trimmed.starts_with(&format!("[mcp_servers.\"{SERVER_NAME}\"."))
+}
+
 fn merge_codex_toml(existing: Option<&str>, snippet: &str) -> String {
     let Some(raw) = existing.filter(|s| !s.trim().is_empty()) else {
         return format!("{snippet}\n");
     };
 
-    let header = format!("[mcp_servers.{SERVER_NAME}]");
     let lines: Vec<&str> = raw.lines().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -546,7 +949,7 @@ fn merge_codex_toml(existing: Option<&str>, snippet: &str) -> String {
 
     while i < lines.len() {
         let trimmed = lines[i].trim();
-        if trimmed == header {
+        if is_codex_server_header(trimmed) {
             replaced = true;
             for sline in snippet.lines() {
                 out.push(sline.to_string());
@@ -554,7 +957,10 @@ fn merge_codex_toml(existing: Option<&str>, snippet: &str) -> String {
             i += 1;
             while i < lines.len() {
                 let next_trimmed = lines[i].trim();
-                if next_trimmed.starts_with('[') && !next_trimmed.starts_with(&format!("[mcp_servers.{SERVER_NAME}.")) {
+                if next_trimmed.starts_with('[') && !is_codex_server_subtable(next_trimmed) {
+                    if !out.last().is_some_and(|l: &String| l.trim().is_empty()) {
+                        out.push(String::new());
+                    }
                     break;
                 }
                 i += 1;
@@ -579,6 +985,354 @@ fn merge_codex_toml(existing: Option<&str>, snippet: &str) -> String {
     joined
 }
 
+fn remove_codex_toml(raw: &str) -> (String, bool) {
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    let mut removed = false;
+
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if is_codex_server_header(trimmed) {
+            removed = true;
+            i += 1;
+            while i < lines.len() {
+                let next_trimmed = lines[i].trim();
+                if next_trimmed.starts_with('[') && !is_codex_server_subtable(next_trimmed) {
+                    break;
+                }
+                i += 1;
+            }
+            // Collapse redundant blank line left before the next section.
+            while out.last().is_some_and(|l| l.trim().is_empty())
+                && i < lines.len()
+                && lines[i].trim().is_empty()
+            {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(lines[i].to_string());
+        i += 1;
+    }
+
+    if !removed {
+        return (raw.to_string(), false);
+    }
+
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+
+    if out.is_empty() {
+        return (String::new(), true);
+    }
+
+    let mut joined = out.join("\n");
+    joined.push('\n');
+    (joined, true)
+}
+
+pub fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .map(|m| m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+pub fn find_in_path(bin_name: &str, path_env: Option<&OsStr>) -> Option<PathBuf> {
+    let path_var = path_env?;
+    for dir in std::env::split_paths(path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            let candidates = [
+                dir.join(bin_name),
+                dir.join(format!("{bin_name}.exe")),
+                dir.join(format!("{bin_name}.cmd")),
+                dir.join(format!("{bin_name}.bat")),
+            ];
+            for candidate in candidates {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() && is_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn antigravity_desktop_app_dir(home: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(
+            home.join("Library")
+                .join("Application Support")
+                .join("Antigravity"),
+        )
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| Some(home.join("AppData").join("Roaming")))
+            .map(|d| d.join("Antigravity"))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        Some(home.join(".config").join("Antigravity"))
+    }
+}
+
+fn is_client_configured_at(client: McpClient, path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    if raw.trim().is_empty() {
+        return false;
+    }
+
+    match client {
+        McpClient::Codex => raw.lines().any(|line| is_codex_server_header(line.trim())),
+        McpClient::Opencode => serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|v| v.get("mcp")?.as_object().map(|m| m.contains_key(SERVER_NAME)))
+            .unwrap_or(false),
+        _ => serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|v| {
+                v.get("mcpServers")?
+                    .as_object()
+                    .map(|m| m.contains_key(SERVER_NAME))
+            })
+            .unwrap_or(false),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DetectedAgent {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub installed: bool,
+    pub binary_path: Option<String>,
+    pub configured_project: bool,
+    pub configured_global: bool,
+    pub project_config_path: Option<String>,
+    pub global_config_path: Option<String>,
+    pub supports_project_scope: bool,
+    pub connect_hint: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct AgentsDetectReport {
+    pub binary_path: String,
+    pub version: &'static str,
+    pub agents: Vec<DetectedAgent>,
+}
+
+fn detect_single_agent(
+    client: McpClient,
+    project_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+    path_env: Option<&OsStr>,
+) -> DetectedAgent {
+    let bin_name = match client {
+        McpClient::Claude => Some("claude"),
+        McpClient::Cursor => Some("cursor"),
+        McpClient::Codex => Some("codex"),
+        McpClient::Opencode => Some("opencode"),
+        McpClient::Pi => Some("pi"),
+        McpClient::AntigravityCli => Some("agy"),
+        McpClient::AntigravityDesktop => None,
+        McpClient::Gemini => Some("gemini"),
+        McpClient::Generic => None,
+    };
+
+    let found_bin = bin_name.and_then(|name| find_in_path(name, path_env));
+    let has_config_dir_or_file = home_dir.is_some_and(|home| match client {
+        McpClient::Claude => home.join(".claude").is_dir(),
+        McpClient::Cursor => home.join(".cursor").is_dir(),
+        McpClient::Codex => home.join(".codex").is_dir(),
+        McpClient::Opencode => home.join(".config").join("opencode").is_dir(),
+        McpClient::Pi => home.join(".pi").is_dir(),
+        McpClient::AntigravityCli => home.join(".gemini").join("antigravity-cli").is_dir(),
+        McpClient::AntigravityDesktop => {
+            home.join(".gemini").join("antigravity").is_dir()
+                || antigravity_desktop_app_dir(home).is_some_and(|d| d.is_dir())
+        }
+        McpClient::Gemini => home.join(".gemini").join("settings.json").is_file(),
+        McpClient::Generic => false,
+    });
+
+    let installed = found_bin.is_some() || has_config_dir_or_file;
+
+    let project_cfg = if client.supports_project_scope() {
+        project_dir.and_then(|dir| client.project_config_rel_path().map(|rel| dir.join(rel)))
+    } else {
+        None
+    };
+
+    let global_cfg = home_dir.and_then(|home| client.global_config_path(home));
+
+    let configured_project = project_cfg
+        .as_deref()
+        .is_some_and(|p| is_client_configured_at(client, p));
+    let configured_global = global_cfg
+        .as_deref()
+        .is_some_and(|p| is_client_configured_at(client, p));
+
+    DetectedAgent {
+        id: client.id(),
+        display_name: client.display_name(),
+        installed,
+        binary_path: found_bin.map(|p| p.to_string_lossy().into_owned()),
+        configured_project,
+        configured_global,
+        project_config_path: project_cfg.map(|p| p.to_string_lossy().into_owned()),
+        global_config_path: global_cfg.map(|p| p.to_string_lossy().into_owned()),
+        supports_project_scope: client.supports_project_scope(),
+        connect_hint: client.connect_hint(),
+    }
+}
+
+pub fn detect_agents(
+    project_dir: Option<&Path>,
+    binary_path: &Path,
+    home_dir: Option<&Path>,
+    path_env: Option<&OsStr>,
+) -> AgentsDetectReport {
+    let primary_clients = [
+        McpClient::Claude,
+        McpClient::Cursor,
+        McpClient::Codex,
+        McpClient::Opencode,
+        McpClient::Pi,
+        McpClient::AntigravityCli,
+        McpClient::AntigravityDesktop,
+    ];
+
+    let mut agents: Vec<DetectedAgent> = primary_clients
+        .iter()
+        .map(|&c| detect_single_agent(c, project_dir, home_dir, path_env))
+        .collect();
+
+    let gemini = detect_single_agent(McpClient::Gemini, project_dir, home_dir, path_env);
+    if gemini.installed || gemini.configured_project || gemini.configured_global {
+        agents.push(gemini);
+    }
+
+    AgentsDetectReport {
+        binary_path: binary_path.to_string_lossy().into_owned(),
+        version: VERSION,
+        agents,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DoctorReport {
+    pub ok: bool,
+    pub url: String,
+    pub latency_ms: Option<u64>,
+    pub godot_version: Option<String>,
+    pub project_name: Option<String>,
+    pub active_scene: Option<String>,
+    pub runtime_state: Option<String>,
+    pub error: Option<String>,
+}
+
+pub async fn run_doctor(url: Option<&str>) -> DoctorReport {
+    let resolved_url = url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(resolve_bridge_url);
+
+    let mut client = WsClient::with_timeout(resolved_url.clone(), Duration::from_secs(3));
+    client.set_client_identity(ClientIdentity {
+        client_name: "godot-bridge-doctor".to_string(),
+        client_version: Some(VERSION.to_string()),
+        proxy_version: VERSION.to_string(),
+        pid: std::process::id(),
+        cwd: std::env::current_dir()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned()),
+    });
+
+    let started = Instant::now();
+    let res = client.call("godot.status", &json!({})).await;
+    let latency_ms = started.elapsed().as_millis() as u64;
+    client.close().await;
+
+    match res {
+        Ok(val) => DoctorReport {
+            ok: true,
+            url: resolved_url,
+            latency_ms: Some(latency_ms),
+            godot_version: val
+                .get("godot_version")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string),
+            project_name: val
+                .get("project_name")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string),
+            active_scene: val
+                .get("active_scene")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string),
+            runtime_state: val
+                .get("runtime_state")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string),
+            error: None,
+        },
+        Err(err) => DoctorReport {
+            ok: false,
+            url: resolved_url,
+            latency_ms: None,
+            godot_version: None,
+            project_name: None,
+            active_scene: None,
+            runtime_state: None,
+            error: Some(err.to_string()),
+        },
+    }
+}
+
 pub fn run_cli(cmd: Command) -> Result<(), String> {
     match cmd {
         Command::Help => {
@@ -601,17 +1355,86 @@ pub fn run_cli(cmd: Command) -> Result<(), String> {
             );
             Ok(())
         }
-        Command::McpConfig { client, write_dir } => {
-            let exe = std::env::current_exe()
-                .unwrap_or_else(|_| PathBuf::from("godot-bridge-mcp"));
-            if let Some(dir) = write_dir {
-                let written = write_mcp_config(client, &dir, &exe)?;
+        Command::McpConfig {
+            client,
+            write_dir,
+            scope,
+            port,
+            remove,
+        } => {
+            let exe =
+                std::env::current_exe().unwrap_or_else(|_| PathBuf::from("godot-bridge-mcp"));
+            if remove {
+                let home = user_home_dir();
+                let target = resolve_mcp_config_target(
+                    client,
+                    scope,
+                    write_dir.as_deref(),
+                    home.as_deref(),
+                )?;
+                let removed = remove_mcp_config_at(client, &target)?;
+                if removed {
+                    println!("Removed '{SERVER_NAME}' from '{}'.", target.display());
+                } else {
+                    println!(
+                        "No '{SERVER_NAME}' entry found in '{}' (nothing to remove).",
+                        target.display()
+                    );
+                }
+            } else if write_dir.is_some() {
+                let home = user_home_dir();
+                let target = resolve_mcp_config_target(
+                    client,
+                    scope,
+                    write_dir.as_deref(),
+                    home.as_deref(),
+                )?;
+                let written = write_mcp_config_at(client, &target, &exe, port)?;
                 println!("Wrote MCP config to '{}'.", written.display());
             } else {
-                println!("{}", render_mcp_config(client, &exe));
+                println!("{}", render_mcp_config_with_port(client, &exe, port));
             }
             Ok(())
         }
+        Command::AgentsDetect { project_dir, json } => {
+            let exe =
+                std::env::current_exe().unwrap_or_else(|_| PathBuf::from("godot-bridge-mcp"));
+            let home = user_home_dir();
+            let path_env = std::env::var_os("PATH");
+            let report = detect_agents(
+                project_dir.as_deref(),
+                &exe,
+                home.as_deref(),
+                path_env.as_deref(),
+            );
+            if json {
+                let formatted = serde_json::to_string_pretty(&report)
+                    .map_err(|e| format!("Failed to serialize agents report: {e}"))?;
+                println!("{formatted}");
+            } else {
+                println!(
+                    "godot-bridge-mcp {} ({})",
+                    report.version, report.binary_path
+                );
+                for agent in &report.agents {
+                    let status = if agent.installed {
+                        "installed"
+                    } else {
+                        "not installed"
+                    };
+                    let scope_status = format!(
+                        "project={}, global={}",
+                        agent.configured_project, agent.configured_global
+                    );
+                    println!(
+                        "- {} ({}): {}, {}",
+                        agent.display_name, agent.id, status, scope_status
+                    );
+                }
+            }
+            Ok(())
+        }
+        Command::Doctor { .. } => unreachable!("Doctor is handled asynchronously in main"),
         Command::Serve => unreachable!("Serve is handled in main"),
     }
 }

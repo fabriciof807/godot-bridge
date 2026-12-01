@@ -52,28 +52,40 @@ godot-bridge-mcp install-addon /path/to/your-godot-project
 This copies `addons/godot_bridge/` into your project and enables it under `[editor_plugins]` in `project.godot` (idempotent; pass `--force` to overwrite locally modified addon files).
 
 When enabled in the Godot 4 Editor, the plugin:
-- Starts a local WebSocket server bound strictly to `127.0.0.1:6080`.
+- Starts a local WebSocket server bound strictly to `127.0.0.1:6080` (port configurable in `EditorSettings` / UI).
 - Registers the `GodotBridgeProbe` autoload (`res://addons/godot_bridge/runtime/runtime_probe.gd`), which is active only in debug sessions attached to the editor debugger.
+- Adds a **Godot Bridge** bottom panel (also accessible via **Project → Tools → Godot Bridge**) showing bridge/runtime status, live connected MCP agents, recent command activity, a quick reference, and one-click agent detection/installation.
 
 ---
 
 ## Connecting to Your MCP Client
 
-### 3. Generate or Write Your MCP Client Config
+### 3. Install & Connect via the Godot Editor UI (Recommended) or CLI
 
-Print the MCP config snippet for your client (using the absolute path to `godot-bridge-mcp`), or pass `--write <dir>` to merge it directly into your project's config file without overwriting other servers:
+In the Godot Editor, open **Project → Tools → Godot Bridge** (or the **Godot Bridge** bottom panel) and switch to **Agentes & Instalar** to detect installed agents (`Claude Code`, `Cursor`, `Codex CLI`, `OpenCode`, `Pi`, `Antigravity CLI`, `Antigravity Desktop`), install/remove configs at project or global scope, and run `doctor` connectivity checks.
+
+From the CLI, print the MCP config snippet for your client (using the absolute path to `godot-bridge-mcp`), or pass `--write <dir>` to merge it directly into your config file without overwriting other servers:
 
 ```bash
-# Supported clients: claude, codex, gemini, opencode, cursor, generic
+# Supported clients: claude, cursor, codex, opencode, pi, antigravity-cli, antigravity-desktop, gemini, generic
 godot-bridge-mcp mcp-config claude --write /path/to/your-godot-project
+
+# Optional flags: --scope project|global, --port <PORT>, --remove
+godot-bridge-mcp mcp-config pi --write /path/to/your-godot-project --scope global
+godot-bridge-mcp agents detect --project /path/to/your-godot-project --json
+godot-bridge-mcp doctor --json
 ```
 
-Client config targets for `--write <dir>`:
-- `claude`, `generic` → `.mcp.json`
-- `cursor` → `.cursor/mcp.json`
-- `gemini` → `.gemini/settings.json`
-- `opencode` → `opencode.json`
-- `codex` → `.codex/config.toml`
+Client config targets (`project` / `global`):
+- `claude` → `.mcp.json` / `~/.claude.json`
+- `cursor` → `.cursor/mcp.json` / `~/.cursor/mcp.json`
+- `codex` → `.codex/config.toml` / `~/.codex/config.toml`
+- `opencode` → `opencode.json` / `~/.config/opencode/opencode.json`
+- `pi` → `.pi/mcp.json` / `~/.pi/agent/mcp.json`
+- `antigravity-cli` → *(global only)* `~/.gemini/config/mcp_config.json`
+- `antigravity-desktop` → *(global only)* `~/.gemini/antigravity/mcp_config.json` or `~/.gemini/config/mcp_config.json`
+- `gemini` *(legacy)* → `.gemini/settings.json` / `~/.gemini/settings.json`
+- `generic` → `.mcp.json` / *(none)*
 
 Running `godot-bridge-mcp` with no arguments starts the `stdio` MCP proxy (for example in manual configs):
 
@@ -217,10 +229,11 @@ Run the Rust proxy integration tests (uses a mocked WebSocket server):
 cargo test --manifest-path server/Cargo.toml
 ```
 
-Run the Godot headless schema validation test:
+Run the Godot headless validation tests:
 
 ```bash
 godot --headless --path tests/fixtures -s res://tests/test_mutate_ops_schema.gd
+godot --headless --path tests/fixtures -s res://tests/test_peer_tracker.gd
 ```
 
 A minimal Godot 4 fixture project is included under `tests/fixtures/` for manual and end-to-end testing in the Godot editor.

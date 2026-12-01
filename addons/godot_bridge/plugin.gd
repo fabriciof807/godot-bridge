@@ -13,6 +13,7 @@ const AUTOLOAD_PATH := "res://addons/godot_bridge/runtime/runtime_probe.gd"
 const SETTING_PORT := "godot_bridge/port"
 const SETTING_AUTO_START := "godot_bridge/auto_start"
 const SETTING_BINARY_PATH := "godot_bridge/binary_path"
+const SETTING_LANGUAGE := "godot_bridge/language"
 
 const CommandRegistryScript := preload("res://addons/godot_bridge/shared/command_registry.gd")
 const VariantCodecScript := preload("res://addons/godot_bridge/shared/variant_codec.gd")
@@ -187,6 +188,22 @@ func set_binary_path_setting(path: String) -> void:
 		settings.set_setting(SETTING_BINARY_PATH, path)
 
 
+func get_language_setting() -> String:
+	var settings := _get_editor_settings()
+	if settings != null and settings.has_setting(SETTING_LANGUAGE):
+		var val := str(settings.get_setting(SETTING_LANGUAGE))
+		if val == "pt_BR" or val == "zh_CN":
+			return val
+	return "en"
+
+
+func set_language_setting(lang: String) -> void:
+	var normalized := lang if (lang == "pt_BR" or lang == "zh_CN") else "en"
+	var settings := _get_editor_settings()
+	if settings != null:
+		settings.set_setting(SETTING_LANGUAGE, normalized)
+
+
 func _init_editor_settings() -> void:
 	var settings := _get_editor_settings()
 	if settings == null:
@@ -213,6 +230,16 @@ func _init_editor_settings() -> void:
 		"type": TYPE_STRING,
 		"hint": PROPERTY_HINT_GLOBAL_FILE,
 		"hint_string": "",
+	})
+
+	if not settings.has_setting(SETTING_LANGUAGE):
+		settings.set_setting(SETTING_LANGUAGE, "en")
+	settings.set_initial_value(SETTING_LANGUAGE, "en", false)
+	settings.add_property_info({
+		"name": SETTING_LANGUAGE,
+		"type": TYPE_STRING,
+		"hint": PROPERTY_HINT_ENUM,
+		"hint_string": "en,pt_BR,zh_CN",
 	})
 
 

@@ -9,6 +9,255 @@ const CLIRunnerScript := preload("res://addons/godot_bridge/ui/cli_runner.gd")
 const CARGO_INSTALL_CMD := "cargo install --git https://github.com/fabriciof807/godot-bridge godot-bridge-mcp"
 const AUTO_CONNECT_WATCH_MS := 10000
 
+const TRANSLATIONS := {
+	"en": {
+		"status_online": "● Bridge Online",
+		"status_stopped": "○ Bridge Stopped",
+		"status_error": "! Port Error (%d)",
+		"copy_url": "Copy URL",
+		"port_label": "Port:",
+		"start": "Start",
+		"stop": "Stop",
+		"restart": "Restart",
+		"tab_status": "Status & Connected (%d)",
+		"tab_agents": "Agents & Setup",
+		"tab_activity": "Activity & Guide",
+		"cli_binary_key": "CLI Binary:",
+		"runtime_probe_key": "Runtime Probe:",
+		"editor_key": "Editor:",
+		"connected_agents": "Connected Agents",
+		"no_peers": "No agents connected. Configure an agent in the 'Agents & Setup' tab or start an already configured agent.",
+		"binary_label": "Binary:",
+		"rescan": "Rescan",
+		"locate": "Locate...",
+		"copy_cargo": "Copy cargo install",
+		"install_cargo": "Install via Cargo",
+		"scope_label": "Scope:",
+		"scope_project": "Current project",
+		"scope_global": "Global (user)",
+		"refresh": "Refresh",
+		"recent_commands": "Recent commands (max 50)",
+		"clear": "Clear",
+		"no_activity": "No MCP calls recorded yet.",
+		"guide_title": "Developer Quick Guide (11 MCP tools & env vars)",
+		"copy_generic_mcp": "Copy Generic MCP JSON",
+		"guide_body": "Editor Tools (6): godot_status, editor_scene_tree, editor_mutate_scene, editor_scene_file, editor_run, editor_eval\nRuntime Tools (5): runtime_ui_tree, runtime_screenshot, runtime_input, runtime_eval, runtime_logs\nEnvironment variables: GODOT_BRIDGE_URL, GODOT_BRIDGE_HOST, GODOT_BRIDGE_PORT, GODOT_BRIDGE_TIMEOUT_MS",
+		"not_found": "Not found",
+		"not_found_hint": "Not found in PATH or ~/.cargo/bin",
+		"no_file": "(unsaved scene)",
+		"autoload_active": "Autoload active",
+		"autoload_missing": "Autoload missing",
+		"probe_running": "Running | Scene: %s | Viewport: %s | PID: %d",
+		"probe_stopped": "Stopped (%s) — Press F5 or ask your agent to call editor_run",
+		"none": "(none)",
+		"unnamed": "(unnamed)",
+		"unsaved": " (unsaved)",
+		"editor_summary": "Godot %s | Project: %s | Scene: %s%s",
+		"ago_prefix": "%s ago",
+		"peer_details": "cwd: %s  |  Last cmd: %s (%s)  |  Calls: %d",
+		"disconnect": "Disconnect",
+		"agents_missing_bin": "Binary godot-bridge-mcp not found. Click 'Locate...' or install via Cargo to detect and configure agents.",
+		"agents_none": "No agents returned. Click 'Refresh' to query 'agents detect'.",
+		"badge_installed": "[Installed]",
+		"badge_not_found": "[Not found]",
+		"badge_connected": "[Connected]",
+		"badge_configured": "[Configured]",
+		"badge_not_configured": "[Not configured]",
+		"file_prefix": "File: %s",
+		"btn_install_connect": "Install & Connect",
+		"btn_test": "Test",
+		"btn_remove": "Remove",
+		"btn_copy_config": "Copy Config",
+		"locate_dialog_title": "Locate godot-bridge-mcp binary",
+		"fb_timeout_generic": "Configuration saved for %s. Start or restart the MCP client to connect.",
+		"fb_timeout_hint": "Configured for %s, but no client connected within 10s. %s",
+		"fb_detect_failed": "Failed to detect agents (code %d): %s",
+		"fb_cargo_copied": "cargo install command copied to clipboard.",
+		"fb_cargo_missing": "Cargo not found in PATH or ~/.cargo/bin. Install Rust/Cargo first.",
+		"fb_cargo_installing": "Installing godot-bridge-mcp via Cargo (please wait)...",
+		"fb_cargo_ok": "godot-bridge-mcp installed successfully via Cargo!",
+		"fb_cargo_err": "cargo install failed (code %d): %s",
+		"fb_configuring": "Configuring %s (%s)...",
+		"fb_install_err": "Failed to install config for %s (code %d): %s",
+		"fb_doctor_running": "Configuration written for %s. Running doctor...",
+		"fb_doctor_failed": "Configured for %s, but doctor failed: %s",
+		"fb_waiting_connect": "Configured and verified for %s! Waiting for automatic connection (10s)...",
+		"fb_testing": "Running doctor for %s on %s...",
+		"fb_doctor_result": "Doctor (%s): %s",
+		"fb_removing": "Removing configuration for %s (%s)...",
+		"fb_removed": "Configuration removed for %s (%s).",
+		"fb_remove_err": "Failed to remove %s (code %d): %s",
+		"fb_snippet_placeholder": "Config snippet copied for %s (replace the binary path).",
+		"fb_snippet_copied": "Config snippet for %s copied to clipboard.",
+		"fb_connected_auto": "Connected automatically! (%s)",
+		"exit_code": "Exit code %d",
+	},
+	"pt_BR": {
+		"status_online": "● Bridge Online",
+		"status_stopped": "○ Bridge Parada",
+		"status_error": "! Erro na Porta (%d)",
+		"copy_url": "Copiar URL",
+		"port_label": "Porta:",
+		"start": "Iniciar",
+		"stop": "Parar",
+		"restart": "Reiniciar",
+		"tab_status": "Status & Conectados (%d)",
+		"tab_agents": "Agentes & Instalar",
+		"tab_activity": "Atividade & Guia",
+		"cli_binary_key": "Binário CLI:",
+		"runtime_probe_key": "Runtime Probe:",
+		"editor_key": "Editor:",
+		"connected_agents": "Agentes Conectados",
+		"no_peers": "Nenhum agente conectado. Configure um agente na aba 'Agentes & Instalar' ou inicie um agente já configurado.",
+		"binary_label": "Binário:",
+		"rescan": "Reescanear",
+		"locate": "Localizar...",
+		"copy_cargo": "Copiar cargo install",
+		"install_cargo": "Instalar via Cargo",
+		"scope_label": "Escopo:",
+		"scope_project": "Projeto atual",
+		"scope_global": "Global (usuário)",
+		"refresh": "Atualizar",
+		"recent_commands": "Últimos comandos (máx. 50)",
+		"clear": "Limpar",
+		"no_activity": "Nenhuma chamada MCP registrada ainda.",
+		"guide_title": "Guia Rápido do Desenvolvedor (11 ferramentas MCP & env vars)",
+		"copy_generic_mcp": "Copiar JSON MCP Genérico",
+		"guide_body": "Ferramentas Editor (6): godot_status, editor_scene_tree, editor_mutate_scene, editor_scene_file, editor_run, editor_eval\nFerramentas Runtime (5): runtime_ui_tree, runtime_screenshot, runtime_input, runtime_eval, runtime_logs\nVariáveis de ambiente: GODOT_BRIDGE_URL, GODOT_BRIDGE_HOST, GODOT_BRIDGE_PORT, GODOT_BRIDGE_TIMEOUT_MS",
+		"not_found": "Não encontrado",
+		"not_found_hint": "Não encontrado no PATH ou ~/.cargo/bin",
+		"no_file": "(sem arquivo)",
+		"autoload_active": "Autoload ativo",
+		"autoload_missing": "Autoload ausente",
+		"probe_running": "Running | Cena: %s | Viewport: %s | PID: %d",
+		"probe_stopped": "Stopped (%s) — Pressione F5 ou peça ao agente para chamar editor_run",
+		"none": "(nenhuma)",
+		"unnamed": "(sem nome)",
+		"unsaved": " (não salva)",
+		"editor_summary": "Godot %s | Projeto: %s | Cena: %s%s",
+		"ago_prefix": "há %s",
+		"peer_details": "cwd: %s  |  Último cmd: %s (%s)  |  Chamadas: %d",
+		"disconnect": "Desconectar",
+		"agents_missing_bin": "Binário godot-bridge-mcp não encontrado. Clique em 'Localizar...' ou instale via Cargo para detectar e configurar agentes.",
+		"agents_none": "Nenhum agente retornado. Clique em 'Atualizar' para consultar 'agents detect'.",
+		"badge_installed": "[Instalado]",
+		"badge_not_found": "[Não encontrado]",
+		"badge_connected": "[Conectado]",
+		"badge_configured": "[Configurado]",
+		"badge_not_configured": "[Não configurado]",
+		"file_prefix": "Arquivo: %s",
+		"btn_install_connect": "Instalar e Conectar",
+		"btn_test": "Testar",
+		"btn_remove": "Remover",
+		"btn_copy_config": "Copiar Config",
+		"locate_dialog_title": "Localizar binário godot-bridge-mcp",
+		"fb_timeout_generic": "Configuração salva para %s. Inicie ou reinicie o cliente MCP para conectar.",
+		"fb_timeout_hint": "Configurado para %s, mas nenhum cliente conectou em 10s. %s",
+		"fb_detect_failed": "Falha ao detectar agentes (código %d): %s",
+		"fb_cargo_copied": "Comando cargo install copiado para a área de transferência.",
+		"fb_cargo_missing": "Cargo não encontrado no PATH ou ~/.cargo/bin. Instale Rust/Cargo primeiro.",
+		"fb_cargo_installing": "Instalando godot-bridge-mcp via Cargo (aguarde)...",
+		"fb_cargo_ok": "godot-bridge-mcp instalado com sucesso via Cargo!",
+		"fb_cargo_err": "Falha no cargo install (código %d): %s",
+		"fb_configuring": "Configurando %s (%s)...",
+		"fb_install_err": "Erro ao instalar configuração para %s (código %d): %s",
+		"fb_doctor_running": "Configuração gravada para %s. Executando doctor...",
+		"fb_doctor_failed": "Configurado para %s, mas doctor falhou: %s",
+		"fb_waiting_connect": "Configurado e verificado para %s! Aguardando conexão automática (10s)...",
+		"fb_testing": "Executando doctor para %s em %s...",
+		"fb_doctor_result": "Doctor (%s): %s",
+		"fb_removing": "Removendo configuração de %s (%s)...",
+		"fb_removed": "Configuração removida para %s (%s).",
+		"fb_remove_err": "Falha ao remover %s (código %d): %s",
+		"fb_snippet_placeholder": "Snippet de configuração copiado para %s (substitua o caminho do binário).",
+		"fb_snippet_copied": "Snippet de configuração de %s copiado para a área de transferência.",
+		"fb_connected_auto": "Conectado automaticamente! (%s)",
+		"exit_code": "Código de saída %d",
+	},
+	"zh_CN": {
+		"status_online": "● Bridge 在线",
+		"status_stopped": "○ Bridge 已停止",
+		"status_error": "! 端口错误 (%d)",
+		"copy_url": "复制 URL",
+		"port_label": "端口:",
+		"start": "启动",
+		"stop": "停止",
+		"restart": "重启",
+		"tab_status": "状态与已连接 (%d)",
+		"tab_agents": "代理与安装",
+		"tab_activity": "活动与指南",
+		"cli_binary_key": "CLI 二进制:",
+		"runtime_probe_key": "运行时探针:",
+		"editor_key": "编辑器:",
+		"connected_agents": "已连接的代理",
+		"no_peers": "暂无已连接的代理。请在“代理与安装”选项卡中配置代理，或启动已配置的代理。",
+		"binary_label": "二进制:",
+		"rescan": "重新扫描",
+		"locate": "定位...",
+		"copy_cargo": "复制 cargo install",
+		"install_cargo": "通过 Cargo 安装",
+		"scope_label": "作用域:",
+		"scope_project": "当前项目",
+		"scope_global": "全局 (用户)",
+		"refresh": "刷新",
+		"recent_commands": "最近命令 (最多 50 条)",
+		"clear": "清空",
+		"no_activity": "暂无 MCP 调用记录。",
+		"guide_title": "开发者快速指南 (11 个 MCP 工具与环境变量)",
+		"copy_generic_mcp": "复制通用 MCP JSON",
+		"guide_body": "编辑器工具 (6): godot_status, editor_scene_tree, editor_mutate_scene, editor_scene_file, editor_run, editor_eval\n运行时工具 (5): runtime_ui_tree, runtime_screenshot, runtime_input, runtime_eval, runtime_logs\n环境变量: GODOT_BRIDGE_URL, GODOT_BRIDGE_HOST, GODOT_BRIDGE_PORT, GODOT_BRIDGE_TIMEOUT_MS",
+		"not_found": "未找到",
+		"not_found_hint": "在 PATH 或 ~/.cargo/bin 中未找到",
+		"no_file": "(未保存场景)",
+		"autoload_active": "Autoload 已启用",
+		"autoload_missing": "Autoload 缺失",
+		"probe_running": "运行中 | 场景: %s | 视口: %s | PID: %d",
+		"probe_stopped": "已停止 (%s) — 按 F5 或让代理调用 editor_run",
+		"none": "(无)",
+		"unnamed": "(未命名)",
+		"unsaved": " (未保存)",
+		"editor_summary": "Godot %s | 项目: %s | 场景: %s%s",
+		"ago_prefix": "%s 前",
+		"peer_details": "cwd: %s  |  最近命令: %s (%s)  |  调用次数: %d",
+		"disconnect": "断开连接",
+		"agents_missing_bin": "未找到 godot-bridge-mcp 二进制文件。点击“定位...”或通过 Cargo 安装以检测并配置代理。",
+		"agents_none": "未返回任何代理。点击“刷新”以查询 'agents detect'。",
+		"badge_installed": "[已安装]",
+		"badge_not_found": "[未找到]",
+		"badge_connected": "[已连接]",
+		"badge_configured": "[已配置]",
+		"badge_not_configured": "[未配置]",
+		"file_prefix": "文件: %s",
+		"btn_install_connect": "安装并连接",
+		"btn_test": "测试",
+		"btn_remove": "移除",
+		"btn_copy_config": "复制配置",
+		"locate_dialog_title": "定位 godot-bridge-mcp 二进制文件",
+		"fb_timeout_generic": "已为 %s 保存配置。请启动或重启 MCP 客户端以连接。",
+		"fb_timeout_hint": "已为 %s 配置，但 10 秒内未检测到客户端连接。%s",
+		"fb_detect_failed": "检测代理失败 (退出码 %d): %s",
+		"fb_cargo_copied": "已将 cargo install 命令复制到剪贴板。",
+		"fb_cargo_missing": "在 PATH 或 ~/.cargo/bin 中未找到 Cargo。请先安装 Rust/Cargo。",
+		"fb_cargo_installing": "正在通过 Cargo 安装 godot-bridge-mcp (请稍候)...",
+		"fb_cargo_ok": "已通过 Cargo 成功安装 godot-bridge-mcp！",
+		"fb_cargo_err": "cargo install 失败 (退出码 %d): %s",
+		"fb_configuring": "正在配置 %s (%s)...",
+		"fb_install_err": "为 %s 安装配置失败 (退出码 %d): %s",
+		"fb_doctor_running": "已为 %s 写入配置。正在运行 doctor...",
+		"fb_doctor_failed": "已为 %s 配置，但 doctor 检查失败: %s",
+		"fb_waiting_connect": "已为 %s 完成配置与验证！正在等待自动连接 (10秒)...",
+		"fb_testing": "正在为 %s 运行 doctor (%s)...",
+		"fb_doctor_result": "Doctor (%s): %s",
+		"fb_removing": "正在移除 %s 的配置 (%s)...",
+		"fb_removed": "已移除 %s 的配置 (%s)。",
+		"fb_remove_err": "移除 %s 失败 (退出码 %d): %s",
+		"fb_snippet_placeholder": "已复制 %s 的配置片段 (请替换二进制路径)。",
+		"fb_snippet_copied": "已将 %s 的配置片段复制到剪贴板。",
+		"fb_connected_auto": "已自动连接！(%s)",
+		"exit_code": "退出码 %d",
+	},
+}
+
 var _plugin = null
 var _peer_tracker = null
 var _debugger_bridge = null
@@ -23,6 +272,7 @@ var _binary_version: String = ""
 var _detected_agents: Array[Dictionary] = []
 var _busy_install: bool = false
 var _busy_cargo: bool = false
+var _lang: String = "en"
 
 # Auto-connect watch after "Instalar e Conectar"
 var _pending_connect_agent_id: String = ""
@@ -35,26 +285,34 @@ var _pending_connect_baseline_ids: Dictionary = {}
 var _status_label: Label = null
 var _endpoint_label: Label = null
 var _copy_url_btn: Button = null
+var _port_lbl: Label = null
 var _port_spin: SpinBox = null
 var _toggle_server_btn: Button = null
 var _restart_server_btn: Button = null
+var _lang_option: OptionButton = null
 
 # Tabs
 var _tabs: TabContainer = null
 
-# Tab 1: Status & Conectados
+# Tab 1: Status & Connected
+var _summary_bin_key: Label = null
 var _summary_bin_val: Label = null
+var _summary_probe_key: Label = null
 var _summary_probe_val: Label = null
+var _summary_editor_key: Label = null
 var _summary_editor_val: Label = null
+var _peers_section_lbl: Label = null
 var _peers_empty_label: Label = null
 var _peers_list: VBoxContainer = null
 
-# Tab 2: Agentes & Instalar
+# Tab 2: Agents & Setup
+var _agents_bin_key: Label = null
 var _agents_bin_label: Label = null
 var _rescan_bin_btn: Button = null
 var _locate_bin_btn: Button = null
 var _copy_cargo_btn: Button = null
 var _install_cargo_btn: Button = null
+var _scope_lbl: Label = null
 var _scope_option: OptionButton = null
 var _refresh_agents_btn: Button = null
 var _feedback_panel: PanelContainer = null
@@ -62,19 +320,24 @@ var _feedback_label: Label = null
 var _agents_empty_label: Label = null
 var _agents_list: VBoxContainer = null
 
-# Tab 3: Atividade & Guia
+# Tab 3: Activity & Guide
+var _activity_title_lbl: Label = null
 var _activity_clear_btn: Button = null
 var _activity_empty_label: Label = null
 var _activity_list: VBoxContainer = null
 var _guide_toggle_btn: Button = null
 var _guide_body: VBoxContainer = null
+var _tools_lbl: Label = null
 var _copy_generic_mcp_btn: Button = null
 
 
 func setup(plugin) -> void:
 	_plugin = plugin
+	if _plugin != null and _plugin.has_method(&"get_language_setting"):
+		_lang = str(_plugin.get_language_setting())
 	_ensure_ui()
 	_connect_plugin_signals()
+	_apply_language()
 	_refresh_binary_and_agents()
 	_refresh_all()
 
@@ -108,15 +371,9 @@ func _process(delta: float) -> void:
 			var agent_name := _pending_connect_agent_name
 			_clear_pending_connect()
 			if hint.is_empty():
-				_set_feedback(
-					"Configuração salva para %s. Inicie ou reinicie o cliente MCP para conectar." % agent_name,
-					"warning"
-				)
+				_set_feedback(_tr("fb_timeout_generic") % agent_name, "warning")
 			else:
-				_set_feedback(
-					"Configurado para %s, mas nenhum cliente conectou em 10s. %s" % [agent_name, hint],
-					"warning"
-				)
+				_set_feedback(_tr("fb_timeout_hint") % [agent_name, hint], "warning")
 
 
 func _ensure_ui() -> void:
@@ -146,7 +403,7 @@ func _build_header() -> void:
 	add_child(header)
 
 	_status_label = Label.new()
-	_status_label.text = "○ Bridge Parada"
+	_status_label.text = _tr("status_stopped")
 	header.add_child(_status_label)
 
 	var sep1 := VSeparator.new()
@@ -157,7 +414,7 @@ func _build_header() -> void:
 	header.add_child(_endpoint_label)
 
 	_copy_url_btn = Button.new()
-	_copy_url_btn.text = "Copiar URL"
+	_copy_url_btn.text = _tr("copy_url")
 	_copy_url_btn.pressed.connect(_on_copy_url_pressed)
 	header.add_child(_copy_url_btn)
 
@@ -165,9 +422,9 @@ func _build_header() -> void:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(spacer)
 
-	var port_lbl := Label.new()
-	port_lbl.text = "Porta:"
-	header.add_child(port_lbl)
+	_port_lbl = Label.new()
+	_port_lbl.text = _tr("port_label")
+	header.add_child(_port_lbl)
 
 	_port_spin = SpinBox.new()
 	_port_spin.min_value = 1024
@@ -180,14 +437,22 @@ func _build_header() -> void:
 	header.add_child(_port_spin)
 
 	_toggle_server_btn = Button.new()
-	_toggle_server_btn.text = "Iniciar"
+	_toggle_server_btn.text = _tr("start")
 	_toggle_server_btn.pressed.connect(_on_toggle_server_pressed)
 	header.add_child(_toggle_server_btn)
 
 	_restart_server_btn = Button.new()
-	_restart_server_btn.text = "Reiniciar"
+	_restart_server_btn.text = _tr("restart")
 	_restart_server_btn.pressed.connect(_on_restart_server_pressed)
 	header.add_child(_restart_server_btn)
+
+	_lang_option = OptionButton.new()
+	_lang_option.add_item("EN", 0)
+	_lang_option.add_item("PT-BR", 1)
+	_lang_option.add_item("中文", 2)
+	_lang_option.selected = _lang_to_index(_lang)
+	_lang_option.item_selected.connect(_on_lang_selected)
+	header.add_child(_lang_option)
 
 
 func _build_tab_status() -> void:
@@ -197,7 +462,7 @@ func _build_tab_status() -> void:
 	tab.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	tab.add_theme_constant_override("separation", 8)
 	_tabs.add_child(tab)
-	_tabs.set_tab_title(0, "Status & Conectados (0)")
+	_tabs.set_tab_title(0, _tr("tab_status") % 0)
 
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -210,33 +475,33 @@ func _build_tab_status() -> void:
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card.add_child(grid)
 
-	var k1 := Label.new()
-	k1.text = "Binário CLI:"
-	grid.add_child(k1)
+	_summary_bin_key = Label.new()
+	_summary_bin_key.text = _tr("cli_binary_key")
+	grid.add_child(_summary_bin_key)
 	_summary_bin_val = Label.new()
 	_summary_bin_val.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_summary_bin_val.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	grid.add_child(_summary_bin_val)
 
-	var k2 := Label.new()
-	k2.text = "Runtime Probe:"
-	grid.add_child(k2)
+	_summary_probe_key = Label.new()
+	_summary_probe_key.text = _tr("runtime_probe_key")
+	grid.add_child(_summary_probe_key)
 	_summary_probe_val = Label.new()
 	_summary_probe_val.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_summary_probe_val.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	grid.add_child(_summary_probe_val)
 
-	var k3 := Label.new()
-	k3.text = "Editor:"
-	grid.add_child(k3)
+	_summary_editor_key = Label.new()
+	_summary_editor_key.text = _tr("editor_key")
+	grid.add_child(_summary_editor_key)
 	_summary_editor_val = Label.new()
 	_summary_editor_val.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_summary_editor_val.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	grid.add_child(_summary_editor_val)
 
-	var section_lbl := Label.new()
-	section_lbl.text = "Agentes Conectados"
-	tab.add_child(section_lbl)
+	_peers_section_lbl = Label.new()
+	_peers_section_lbl.text = _tr("connected_agents")
+	tab.add_child(_peers_section_lbl)
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -249,7 +514,7 @@ func _build_tab_status() -> void:
 	scroll.add_child(scroll_inner)
 
 	_peers_empty_label = Label.new()
-	_peers_empty_label.text = "Nenhum agente conectado. Configure um agente na aba 'Agentes & Instalar' ou inicie um agente já configurado."
+	_peers_empty_label.text = _tr("no_peers")
 	_peers_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	scroll_inner.add_child(_peers_empty_label)
 
@@ -266,15 +531,15 @@ func _build_tab_agents() -> void:
 	tab.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	tab.add_theme_constant_override("separation", 6)
 	_tabs.add_child(tab)
-	_tabs.set_tab_title(1, "Agentes & Instalar")
+	_tabs.set_tab_title(1, _tr("tab_agents"))
 
 	var bin_bar := HBoxContainer.new()
 	bin_bar.add_theme_constant_override("separation", 6)
 	tab.add_child(bin_bar)
 
-	var bin_prefix := Label.new()
-	bin_prefix.text = "Binário:"
-	bin_bar.add_child(bin_prefix)
+	_agents_bin_key = Label.new()
+	_agents_bin_key.text = _tr("binary_label")
+	bin_bar.add_child(_agents_bin_key)
 
 	_agents_bin_label = Label.new()
 	_agents_bin_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -282,22 +547,22 @@ func _build_tab_agents() -> void:
 	bin_bar.add_child(_agents_bin_label)
 
 	_rescan_bin_btn = Button.new()
-	_rescan_bin_btn.text = "Reescanear"
+	_rescan_bin_btn.text = _tr("rescan")
 	_rescan_bin_btn.pressed.connect(_refresh_binary_and_agents)
 	bin_bar.add_child(_rescan_bin_btn)
 
 	_locate_bin_btn = Button.new()
-	_locate_bin_btn.text = "Localizar..."
+	_locate_bin_btn.text = _tr("locate")
 	_locate_bin_btn.pressed.connect(_on_locate_binary_pressed)
 	bin_bar.add_child(_locate_bin_btn)
 
 	_copy_cargo_btn = Button.new()
-	_copy_cargo_btn.text = "Copiar cargo install"
+	_copy_cargo_btn.text = _tr("copy_cargo")
 	_copy_cargo_btn.pressed.connect(_on_copy_cargo_pressed)
 	bin_bar.add_child(_copy_cargo_btn)
 
 	_install_cargo_btn = Button.new()
-	_install_cargo_btn.text = "Instalar via Cargo"
+	_install_cargo_btn.text = _tr("install_cargo")
 	_install_cargo_btn.pressed.connect(_on_install_cargo_pressed)
 	bin_bar.add_child(_install_cargo_btn)
 
@@ -305,18 +570,18 @@ func _build_tab_agents() -> void:
 	scope_bar.add_theme_constant_override("separation", 8)
 	tab.add_child(scope_bar)
 
-	var scope_lbl := Label.new()
-	scope_lbl.text = "Escopo:"
-	scope_bar.add_child(scope_lbl)
+	_scope_lbl = Label.new()
+	_scope_lbl.text = _tr("scope_label")
+	scope_bar.add_child(_scope_lbl)
 
 	_scope_option = OptionButton.new()
-	_scope_option.add_item("Projeto atual", 0)
-	_scope_option.add_item("Global (usuário)", 1)
+	_scope_option.add_item(_tr("scope_project"), 0)
+	_scope_option.add_item(_tr("scope_global"), 1)
 	_scope_option.item_selected.connect(_on_scope_selected)
 	scope_bar.add_child(_scope_option)
 
 	_refresh_agents_btn = Button.new()
-	_refresh_agents_btn.text = "Atualizar"
+	_refresh_agents_btn.text = _tr("refresh")
 	_refresh_agents_btn.pressed.connect(_detect_agents)
 	scope_bar.add_child(_refresh_agents_btn)
 
@@ -356,19 +621,19 @@ func _build_tab_activity_and_guide() -> void:
 	tab.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	tab.add_theme_constant_override("separation", 6)
 	_tabs.add_child(tab)
-	_tabs.set_tab_title(2, "Atividade & Guia")
+	_tabs.set_tab_title(2, _tr("tab_activity"))
 
 	var top_bar := HBoxContainer.new()
 	top_bar.add_theme_constant_override("separation", 8)
 	tab.add_child(top_bar)
 
-	var title_lbl := Label.new()
-	title_lbl.text = "Últimos comandos (máx. 50)"
-	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top_bar.add_child(title_lbl)
+	_activity_title_lbl = Label.new()
+	_activity_title_lbl.text = _tr("recent_commands")
+	_activity_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_bar.add_child(_activity_title_lbl)
 
 	_activity_clear_btn = Button.new()
-	_activity_clear_btn.text = "Limpar"
+	_activity_clear_btn.text = _tr("clear")
 	_activity_clear_btn.pressed.connect(_on_clear_activity_pressed)
 	top_bar.add_child(_activity_clear_btn)
 
@@ -383,7 +648,7 @@ func _build_tab_activity_and_guide() -> void:
 	scroll.add_child(inner)
 
 	_activity_empty_label = Label.new()
-	_activity_empty_label.text = "Nenhuma chamada MCP registrada ainda."
+	_activity_empty_label.text = _tr("no_activity")
 	inner.add_child(_activity_empty_label)
 
 	_activity_list = VBoxContainer.new()
@@ -404,7 +669,7 @@ func _build_tab_activity_and_guide() -> void:
 	guide_box.add_child(guide_header)
 
 	_guide_toggle_btn = Button.new()
-	_guide_toggle_btn.text = "▶ Guia Rápido do Desenvolvedor (11 ferramentas MCP & env vars)"
+	_guide_toggle_btn.text = "▶ " + _tr("guide_title")
 	_guide_toggle_btn.flat = true
 	_guide_toggle_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_guide_toggle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -412,7 +677,7 @@ func _build_tab_activity_and_guide() -> void:
 	guide_header.add_child(_guide_toggle_btn)
 
 	_copy_generic_mcp_btn = Button.new()
-	_copy_generic_mcp_btn.text = "Copiar JSON MCP Genérico"
+	_copy_generic_mcp_btn.text = _tr("copy_generic_mcp")
 	_copy_generic_mcp_btn.pressed.connect(_on_copy_generic_mcp_pressed)
 	guide_header.add_child(_copy_generic_mcp_btn)
 
@@ -421,17 +686,10 @@ func _build_tab_activity_and_guide() -> void:
 	_guide_body.add_theme_constant_override("separation", 3)
 	guide_box.add_child(_guide_body)
 
-	var tools_lbl := Label.new()
-	tools_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	tools_lbl.text = (
-		"Ferramentas Editor (6): godot_status, editor_scene_tree, editor_mutate_scene, "
-		+ "editor_scene_file, editor_run, editor_eval\n"
-		+ "Ferramentas Runtime (5): runtime_ui_tree, runtime_screenshot, runtime_input, "
-		+ "runtime_eval, runtime_logs\n"
-		+ "Variáveis de ambiente: GODOT_BRIDGE_URL, GODOT_BRIDGE_HOST, "
-		+ "GODOT_BRIDGE_PORT, GODOT_BRIDGE_TIMEOUT_MS"
-	)
-	_guide_body.add_child(tools_lbl)
+	_tools_lbl = Label.new()
+	_tools_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_tools_lbl.text = _tr("guide_body")
+	_guide_body.add_child(_tools_lbl)
 
 
 func _connect_plugin_signals() -> void:
@@ -505,23 +763,23 @@ func _refresh_header() -> void:
 
 	match state:
 		"listening":
-			_status_label.text = "● Bridge Online"
+			_status_label.text = _tr("status_online")
 			_status_label.add_theme_color_override("font_color", _editor_color(&"success_color", Color(0.45, 0.85, 0.45)))
-			_toggle_server_btn.text = "Parar"
+			_toggle_server_btn.text = _tr("stop")
 		"error":
-			_status_label.text = "! Erro na Porta (%d)" % err_code
+			_status_label.text = _tr("status_error") % err_code
 			_status_label.add_theme_color_override("font_color", _editor_color(&"error_color", Color(0.95, 0.4, 0.4)))
-			_toggle_server_btn.text = "Iniciar"
+			_toggle_server_btn.text = _tr("start")
 		_:
-			_status_label.text = "○ Bridge Parada"
+			_status_label.text = _tr("status_stopped")
 			_status_label.add_theme_color_override("font_color", _editor_color(&"warning_color", Color(0.95, 0.78, 0.35)))
-			_toggle_server_btn.text = "Iniciar"
+			_toggle_server_btn.text = _tr("start")
 
 
 func _refresh_summary() -> void:
 	if _summary_bin_val != null:
 		if _binary_path.is_empty():
-			_summary_bin_val.text = "Não encontrado"
+			_summary_bin_val.text = _tr("not_found")
 			_summary_bin_val.add_theme_color_override("font_color", _editor_color(&"warning_color", Color(0.95, 0.78, 0.35)))
 		else:
 			var ver_suffix := " (%s)" % _binary_version if not _binary_version.is_empty() else ""
@@ -539,22 +797,22 @@ func _refresh_summary() -> void:
 			var vp_str := ""
 			if vp is Array and (vp as Array).size() >= 2:
 				vp_str = "%dx%d" % [int(vp[0]), int(vp[1])]
-			_summary_probe_val.text = "Running | Cena: %s | Viewport: %s | PID: %d" % [
-				scene_str if not scene_str.is_empty() else "(sem arquivo)",
+			_summary_probe_val.text = _tr("probe_running") % [
+				scene_str if not scene_str.is_empty() else _tr("no_file"),
 				vp_str if not vp_str.is_empty() else "?",
 				pid,
 			]
 			_summary_probe_val.add_theme_color_override("font_color", _editor_color(&"success_color", Color(0.45, 0.85, 0.45)))
 		else:
-			var probe_tag := "Autoload ativo" if has_autoload else "Autoload ausente"
-			_summary_probe_val.text = "Stopped (%s) — Pressione F5 ou peça ao agente para chamar editor_run" % probe_tag
+			var probe_tag := _tr("autoload_active") if has_autoload else _tr("autoload_missing")
+			_summary_probe_val.text = _tr("probe_stopped") % probe_tag
 			_summary_probe_val.remove_theme_color_override("font_color")
 
 	if _summary_editor_val != null:
 		var ver := Engine.get_version_info()
 		var ver_str := "%d.%d.%d" % [int(ver["major"]), int(ver["minor"]), int(ver["patch"])]
 		var proj_name := str(ProjectSettings.get_setting("application/config/name", ""))
-		var scene_name := "(nenhuma)"
+		var scene_name := _tr("none")
 		var dirty_str := ""
 		if Engine.is_editor_hint():
 			var root := EditorInterface.get_edited_scene_root()
@@ -565,10 +823,10 @@ func _refresh_summary() -> void:
 					if ur != null and ur.has_method(&"is_history_id_unsaved"):
 						var hist_id: int = ur.get_object_history_id(root)
 						if ur.is_history_id_unsaved(hist_id):
-							dirty_str = " (não salva)"
-		_summary_editor_val.text = "Godot %s | Projeto: %s | Cena: %s%s" % [
+							dirty_str = _tr("unsaved")
+		_summary_editor_val.text = _tr("editor_summary") % [
 			ver_str,
-			proj_name if not proj_name.is_empty() else "(sem nome)",
+			proj_name if not proj_name.is_empty() else _tr("unnamed"),
 			scene_name,
 			dirty_str,
 		]
@@ -582,7 +840,7 @@ func _refresh_peers() -> void:
 		peers = _peer_tracker.list_peers()
 
 	if _tabs != null:
-		_tabs.set_tab_title(0, "Status & Conectados (%d)" % peers.size())
+		_tabs.set_tab_title(0, _tr("tab_status") % peers.size())
 
 	_clear_children(_peers_list)
 	_peers_empty_label.visible = peers.is_empty()
@@ -613,10 +871,10 @@ func _refresh_peers() -> void:
 		var connected_ms := int(peer.get("connected_at_ms", now_ms))
 		var uptime_str := _format_elapsed(maxi(0, now_ms - connected_ms))
 		var title_lbl := Label.new()
-		title_lbl.text = "%s  |  PID: %s  |  há %s" % [
+		title_lbl.text = "%s  |  PID: %s  |  %s" % [
 			title_text,
 			str(pid) if pid > 0 else "—",
-			uptime_str,
+			_tr("ago_prefix") % uptime_str,
 		]
 		info_col.add_child(title_lbl)
 
@@ -626,10 +884,10 @@ func _refresh_peers() -> void:
 		var last_act_ms := int(peer.get("last_activity_ms", connected_ms))
 		var ago_str := _format_elapsed(maxi(0, now_ms - last_act_ms))
 		var detail_lbl := Label.new()
-		detail_lbl.text = "cwd: %s  |  Último cmd: %s (há %s)  |  Chamadas: %d" % [
+		detail_lbl.text = _tr("peer_details") % [
 			cwd if not cwd.is_empty() else "—",
 			last_cmd if not last_cmd.is_empty() else "—",
-			ago_str,
+			_tr("ago_prefix") % ago_str,
 			req_count,
 		]
 		detail_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -637,7 +895,7 @@ func _refresh_peers() -> void:
 
 		var peer_id := int(peer.get("peer_id", -1))
 		var disc_btn := Button.new()
-		disc_btn.text = "Desconectar"
+		disc_btn.text = _tr("disconnect")
 		disc_btn.pressed.connect(_on_disconnect_peer_pressed.bind(peer_id))
 		row.add_child(disc_btn)
 
@@ -652,7 +910,7 @@ func _refresh_agents_ui() -> void:
 		_agents_bin_label.text = _binary_path + ver_txt
 		_agents_bin_label.remove_theme_color_override("font_color")
 	else:
-		_agents_bin_label.text = "Não encontrado no PATH ou ~/.cargo/bin"
+		_agents_bin_label.text = _tr("not_found_hint")
 		_agents_bin_label.add_theme_color_override("font_color", _editor_color(&"warning_color", Color(0.95, 0.78, 0.35)))
 
 	_copy_cargo_btn.visible = not has_bin
@@ -663,12 +921,12 @@ func _refresh_agents_ui() -> void:
 	_clear_children(_agents_list)
 	if not has_bin:
 		_agents_empty_label.visible = true
-		_agents_empty_label.text = "Binário godot-bridge-mcp não encontrado. Clique em 'Localizar...' ou instale via Cargo para detectar e configurar agentes."
+		_agents_empty_label.text = _tr("agents_missing_bin")
 		return
 
 	if _detected_agents.is_empty():
 		_agents_empty_label.visible = true
-		_agents_empty_label.text = "Nenhum agente retornado. Clique em 'Atualizar' para consultar 'agents detect'."
+		_agents_empty_label.text = _tr("agents_none")
 		return
 
 	_agents_empty_label.visible = false
@@ -717,7 +975,7 @@ func _refresh_agents_ui() -> void:
 		top_line.add_child(name_lbl)
 
 		var inst_badge := Label.new()
-		inst_badge.text = "[Instalado]" if cli_installed else "[Não encontrado]"
+		inst_badge.text = _tr("badge_installed") if cli_installed else _tr("badge_not_found")
 		inst_badge.add_theme_color_override(
 			"font_color",
 			_editor_color(&"success_color", Color(0.45, 0.85, 0.45)) if cli_installed else _editor_color(&"warning_color", Color(0.75, 0.75, 0.75))
@@ -726,41 +984,41 @@ func _refresh_agents_ui() -> void:
 
 		var cfg_badge := Label.new()
 		if connected:
-			cfg_badge.text = "[Conectado]"
+			cfg_badge.text = _tr("badge_connected")
 			cfg_badge.add_theme_color_override("font_color", _editor_color(&"success_color", Color(0.45, 0.85, 0.45)))
 		elif configured:
-			cfg_badge.text = "[Configurado]"
+			cfg_badge.text = _tr("badge_configured")
 			cfg_badge.add_theme_color_override("font_color", _editor_color(&"accent_color", Color(0.45, 0.75, 0.98)))
 		else:
-			cfg_badge.text = "[Não configurado]"
+			cfg_badge.text = _tr("badge_not_configured")
 			cfg_badge.add_theme_color_override("font_color", _editor_color(&"warning_color", Color(0.95, 0.78, 0.35)))
 		top_line.add_child(cfg_badge)
 
 		var path_lbl := Label.new()
-		path_lbl.text = "Arquivo: %s" % (target_path if not target_path.is_empty() else "—")
+		path_lbl.text = _tr("file_prefix") % (target_path if not target_path.is_empty() else "—")
 		path_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		info_col.add_child(path_lbl)
 
 		var btn_install := Button.new()
-		btn_install.text = "Instalar e Conectar"
+		btn_install.text = _tr("btn_install_connect")
 		btn_install.disabled = _busy_install
 		btn_install.pressed.connect(_on_install_agent_pressed.bind(client_id, display_name, connect_hint, effective_scope))
 		row.add_child(btn_install)
 
 		var btn_test := Button.new()
-		btn_test.text = "Testar"
+		btn_test.text = _tr("btn_test")
 		btn_test.disabled = _busy_install
 		btn_test.pressed.connect(_on_test_agent_pressed.bind(display_name))
 		row.add_child(btn_test)
 
 		var btn_remove := Button.new()
-		btn_remove.text = "Remover"
+		btn_remove.text = _tr("btn_remove")
 		btn_remove.disabled = _busy_install or not configured
 		btn_remove.pressed.connect(_on_remove_agent_pressed.bind(client_id, display_name, effective_scope))
 		row.add_child(btn_remove)
 
 		var btn_copy := Button.new()
-		btn_copy.text = "Copiar Config"
+		btn_copy.text = _tr("btn_copy_config")
 		btn_copy.pressed.connect(_on_copy_agent_config_pressed.bind(client_id, display_name, effective_scope))
 		row.add_child(btn_copy)
 
@@ -826,7 +1084,7 @@ func _on_version_completed(exit_code: int, stdout_text: String, _parsed: Variant
 
 func _on_detect_agents_completed(exit_code: int, stdout_text: String, parsed: Variant) -> void:
 	if exit_code != 0:
-		_set_feedback("Falha ao detectar agentes (código %d): %s" % [exit_code, stdout_text.strip_edges()], "error")
+		_set_feedback(_tr("fb_detect_failed") % [exit_code, stdout_text.strip_edges()], "error")
 		_refresh_agents_ui()
 		return
 
@@ -913,7 +1171,7 @@ func _on_locate_binary_pressed() -> void:
 	var fd := EditorFileDialog.new()
 	fd.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
 	fd.access = EditorFileDialog.ACCESS_FILESYSTEM
-	fd.title = "Localizar binário godot-bridge-mcp"
+	fd.title = _tr("locate_dialog_title")
 	fd.file_selected.connect(func(path: String) -> void:
 		if _plugin != null and _plugin.has_method(&"set_binary_path_setting"):
 			_plugin.set_binary_path_setting(path)
@@ -929,27 +1187,27 @@ func _on_locate_binary_pressed() -> void:
 
 func _on_copy_cargo_pressed() -> void:
 	DisplayServer.clipboard_set(CARGO_INSTALL_CMD)
-	_set_feedback("Comando cargo install copiado para a área de transferência.", "info")
+	_set_feedback(_tr("fb_cargo_copied"), "info")
 
 
 func _on_install_cargo_pressed() -> void:
 	var cargo_bin := _cli_runner.find_cargo()
 	if cargo_bin.is_empty():
-		_set_feedback("Cargo não encontrado no PATH ou ~/.cargo/bin. Instale Rust/Cargo primeiro.", "error")
+		_set_feedback(_tr("fb_cargo_missing"), "error")
 		return
 	_busy_cargo = true
 	_refresh_agents_ui()
-	_set_feedback("Instalando godot-bridge-mcp via Cargo (aguarde)...", "info")
+	_set_feedback(_tr("fb_cargo_installing"), "info")
 	_cli_runner.run_cargo_install(cargo_bin, _on_cargo_install_completed)
 
 
 func _on_cargo_install_completed(exit_code: int, stdout_text: String, _parsed: Variant) -> void:
 	_busy_cargo = false
 	if exit_code == 0:
-		_set_feedback("godot-bridge-mcp instalado com sucesso via Cargo!", "success")
+		_set_feedback(_tr("fb_cargo_ok"), "success")
 		_refresh_binary_and_agents()
 	else:
-		_set_feedback("Falha no cargo install (código %d): %s" % [exit_code, stdout_text.strip_edges()], "error")
+		_set_feedback(_tr("fb_cargo_err") % [exit_code, stdout_text.strip_edges()], "error")
 		_refresh_agents_ui()
 
 
@@ -974,7 +1232,7 @@ func _on_install_agent_pressed(client_id: String, display_name: String, connect_
 
 	_busy_install = true
 	_refresh_agents_ui()
-	_set_feedback("Configurando %s (%s)..." % [display_name, effective_scope], "info")
+	_set_feedback(_tr("fb_configuring") % [display_name, effective_scope], "info")
 
 	var baseline := {}
 	if _peer_tracker != null:
@@ -1003,11 +1261,11 @@ func _on_install_agent_completed(
 ) -> void:
 	if exit_code != 0:
 		_busy_install = false
-		_set_feedback("Erro ao instalar configuração para %s (código %d): %s" % [display_name, exit_code, stdout_text.strip_edges()], "error")
+		_set_feedback(_tr("fb_install_err") % [display_name, exit_code, stdout_text.strip_edges()], "error")
 		_refresh_agents_ui()
 		return
 
-	_set_feedback("Configuração gravada para %s. Executando doctor..." % display_name, "info")
+	_set_feedback(_tr("fb_doctor_running") % display_name, "info")
 	_cli_runner.run_doctor(
 		_binary_path,
 		ws_url,
@@ -1028,7 +1286,7 @@ func _on_post_install_doctor_completed(
 	_detect_agents()
 
 	if exit_code != 0:
-		_set_feedback("Configurado para %s, mas doctor falhou: %s" % [display_name, _format_doctor_result(exit_code, stdout_text, parsed)], "warning")
+		_set_feedback(_tr("fb_doctor_failed") % [display_name, _format_doctor_result(exit_code, stdout_text, parsed)], "warning")
 		return
 
 	# Check if a peer already connected during install/doctor or start 10s watch
@@ -1039,10 +1297,7 @@ func _on_post_install_doctor_completed(
 	_pending_connect_deadline_ms = Time.get_ticks_msec() + AUTO_CONNECT_WATCH_MS
 
 	if not _check_pending_connect():
-		_set_feedback(
-			"Configurado e verificado para %s! Aguardando conexão automática (10s)..." % display_name,
-			"info"
-		)
+		_set_feedback(_tr("fb_waiting_connect") % display_name, "info")
 
 
 func _on_test_agent_pressed(display_name: String) -> void:
@@ -1050,10 +1305,10 @@ func _on_test_agent_pressed(display_name: String) -> void:
 		return
 	var status: Dictionary = _plugin.get_server_status()
 	var ws_url := str(status.get("url", "ws://127.0.0.1:6080"))
-	_set_feedback("Executando doctor para %s em %s..." % [display_name, ws_url], "info")
+	_set_feedback(_tr("fb_testing") % [display_name, ws_url], "info")
 	_cli_runner.run_doctor(_binary_path, ws_url, func(exit_code: int, stdout_text: String, parsed: Variant) -> void:
 		var msg := _format_doctor_result(exit_code, stdout_text, parsed)
-		_set_feedback("Doctor (%s): %s" % [display_name, msg], "success" if exit_code == 0 else "error")
+		_set_feedback(_tr("fb_doctor_result") % [display_name, msg], "success" if exit_code == 0 else "error")
 	)
 
 
@@ -1064,14 +1319,14 @@ func _on_remove_agent_pressed(client_id: String, display_name: String, scope: St
 	var project_dir := _get_project_dir()
 	_busy_install = true
 	_refresh_agents_ui()
-	_set_feedback("Removendo configuração de %s (%s)..." % [display_name, effective_scope], "info")
+	_set_feedback(_tr("fb_removing") % [display_name, effective_scope], "info")
 	_cli_runner.run_remove_agent(_binary_path, client_id, project_dir, effective_scope, func(exit_code: int, stdout_text: String, _parsed: Variant) -> void:
 		_busy_install = false
 		if exit_code == 0:
-			_set_feedback("Configuração removida para %s (%s)." % [display_name, effective_scope], "success")
+			_set_feedback(_tr("fb_removed") % [display_name, effective_scope], "success")
 			_detect_agents()
 		else:
-			_set_feedback("Falha ao remover %s (código %d): %s" % [display_name, exit_code, stdout_text.strip_edges()], "error")
+			_set_feedback(_tr("fb_remove_err") % [display_name, exit_code, stdout_text.strip_edges()], "error")
 			_refresh_agents_ui()
 	)
 
@@ -1081,13 +1336,13 @@ func _on_copy_agent_config_pressed(client_id: String, display_name: String, scop
 	var effective_scope := scope if not scope.is_empty() else _current_scope()
 	if _binary_path.is_empty():
 		DisplayServer.clipboard_set(_build_fallback_snippet(client_id, "godot-bridge-mcp", port))
-		_set_feedback("Snippet de configuração copiado para %s (substitua o caminho do binário)." % display_name, "info")
+		_set_feedback(_tr("fb_snippet_placeholder") % display_name, "info")
 		return
 
 	_cli_runner.run_mcp_config_snippet(_binary_path, client_id, effective_scope, port, func(exit_code: int, stdout_text: String, _parsed: Variant) -> void:
 		var snippet := stdout_text.strip_edges() if exit_code == 0 and not stdout_text.strip_edges().is_empty() else _build_fallback_snippet(client_id, _binary_path, port)
 		DisplayServer.clipboard_set(snippet)
-		_set_feedback("Snippet de configuração de %s copiado para a área de transferência." % display_name, "success")
+		_set_feedback(_tr("fb_snippet_copied") % display_name, "success")
 	)
 
 
@@ -1100,10 +1355,7 @@ func _on_toggle_guide_pressed() -> void:
 	if _guide_body == null or _guide_toggle_btn == null:
 		return
 	_guide_body.visible = not _guide_body.visible
-	_guide_toggle_btn.text = (
-		("▼ " if _guide_body.visible else "▶ ")
-		+ "Guia Rápido do Desenvolvedor (11 ferramentas MCP & env vars)"
-	)
+	_guide_toggle_btn.text = ("▼ " if _guide_body.visible else "▶ ") + _tr("guide_title")
 
 
 func _on_copy_generic_mcp_pressed() -> void:
@@ -1130,7 +1382,7 @@ func _check_pending_connect() -> bool:
 		if is_new or (bool(peer.get("hello_received", false)) and matches_agent):
 			var label_name := _pending_connect_agent_name
 			_clear_pending_connect()
-			_set_feedback("Conectado automaticamente! (%s)" % label_name, "success")
+			_set_feedback(_tr("fb_connected_auto") % label_name, "success")
 			return true
 
 	return false
@@ -1180,7 +1432,7 @@ func _format_doctor_result(exit_code: int, stdout_text: String, parsed: Variant)
 	var trimmed := stdout_text.strip_edges()
 	if not trimmed.is_empty():
 		return trimmed
-	return "OK" if exit_code == 0 else "Código de saída %d" % exit_code
+	return "OK" if exit_code == 0 else (_tr("exit_code") % exit_code)
 
 
 func _build_fallback_snippet(client_id: String, bin: String, port: int) -> String:
@@ -1264,6 +1516,93 @@ func _editor_color(color_name: StringName, fallback: Color) -> Color:
 	if has_theme_color(color_name, &"Editor"):
 		return get_theme_color(color_name, &"Editor")
 	return fallback
+
+
+func _tr(key: String) -> String:
+	var table: Dictionary = TRANSLATIONS.get(_lang, TRANSLATIONS["en"])
+	if table.has(key):
+		return str(table[key])
+	var fallback: Dictionary = TRANSLATIONS["en"]
+	return str(fallback.get(key, key))
+
+
+func _lang_to_index(lang: String) -> int:
+	match lang:
+		"pt_BR":
+			return 1
+		"zh_CN":
+			return 2
+		_:
+			return 0
+
+
+func _on_lang_selected(index: int) -> void:
+	match index:
+		1:
+			_lang = "pt_BR"
+		2:
+			_lang = "zh_CN"
+		_:
+			_lang = "en"
+	if _plugin != null and _plugin.has_method(&"set_language_setting"):
+		_plugin.set_language_setting(_lang)
+	_apply_language()
+	_refresh_all()
+
+
+func _apply_language() -> void:
+	if not _ui_built:
+		return
+	if _lang_option != null:
+		_lang_option.selected = _lang_to_index(_lang)
+	if _copy_url_btn != null:
+		_copy_url_btn.text = _tr("copy_url")
+	if _port_lbl != null:
+		_port_lbl.text = _tr("port_label")
+	if _restart_server_btn != null:
+		_restart_server_btn.text = _tr("restart")
+	if _tabs != null:
+		_tabs.set_tab_title(1, _tr("tab_agents"))
+		_tabs.set_tab_title(2, _tr("tab_activity"))
+	if _summary_bin_key != null:
+		_summary_bin_key.text = _tr("cli_binary_key")
+	if _summary_probe_key != null:
+		_summary_probe_key.text = _tr("runtime_probe_key")
+	if _summary_editor_key != null:
+		_summary_editor_key.text = _tr("editor_key")
+	if _peers_section_lbl != null:
+		_peers_section_lbl.text = _tr("connected_agents")
+	if _peers_empty_label != null:
+		_peers_empty_label.text = _tr("no_peers")
+	if _agents_bin_key != null:
+		_agents_bin_key.text = _tr("binary_label")
+	if _rescan_bin_btn != null:
+		_rescan_bin_btn.text = _tr("rescan")
+	if _locate_bin_btn != null:
+		_locate_bin_btn.text = _tr("locate")
+	if _copy_cargo_btn != null:
+		_copy_cargo_btn.text = _tr("copy_cargo")
+	if _install_cargo_btn != null:
+		_install_cargo_btn.text = _tr("install_cargo")
+	if _scope_lbl != null:
+		_scope_lbl.text = _tr("scope_label")
+	if _scope_option != null:
+		_scope_option.set_item_text(0, _tr("scope_project"))
+		_scope_option.set_item_text(1, _tr("scope_global"))
+	if _refresh_agents_btn != null:
+		_refresh_agents_btn.text = _tr("refresh")
+	if _activity_title_lbl != null:
+		_activity_title_lbl.text = _tr("recent_commands")
+	if _activity_clear_btn != null:
+		_activity_clear_btn.text = _tr("clear")
+	if _activity_empty_label != null:
+		_activity_empty_label.text = _tr("no_activity")
+	if _guide_toggle_btn != null and _guide_body != null:
+		_guide_toggle_btn.text = ("▼ " if _guide_body.visible else "▶ ") + _tr("guide_title")
+	if _copy_generic_mcp_btn != null:
+		_copy_generic_mcp_btn.text = _tr("copy_generic_mcp")
+	if _tools_lbl != null:
+		_tools_lbl.text = _tr("guide_body")
 
 
 func _clear_children(container: Node) -> void:

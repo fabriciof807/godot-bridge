@@ -16,3 +16,7 @@
 # .NET build output
 bin/
 obj/
+
+# Local reports
+report.html
+relatorio.html

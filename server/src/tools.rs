@@ -509,7 +509,9 @@ fn local_run_tests(ws: &mut WsClient, args: Value) -> LocalFuture<'_> {
     Box::pin(async move {
         let params =
             RunParams::from_json(&args).map_err(|m| BridgeError::invalid_params(m, None))?;
-        let editor = run::fetch_editor_info(ws).await;
+        let editor = run::fetch_editor_info(ws)
+            .await
+            .map_err(|m| BridgeError::internal(m, None))?;
         let report = run::run_tests(&params, &Env::from_process(), editor.as_ref())
             .await
             .map_err(|m| BridgeError::internal(m, None))?;

@@ -72,7 +72,13 @@ async fn main() {
         Command::Test { params } => {
             let env = godot_bridge_mcp::testing::Env::from_process();
             let mut ws = WsClient::with_timeout(resolve_bridge_url(), resolve_timeout());
-            let editor = godot_bridge_mcp::testing::run::fetch_editor_info(&mut ws).await;
+            let editor = match godot_bridge_mcp::testing::run::fetch_editor_info(&mut ws).await {
+                Ok(e) => e,
+                Err(err) => {
+                    eprintln!("Error: {err}");
+                    std::process::exit(2);
+                }
+            };
             match godot_bridge_mcp::testing::run::run_tests(&params, &env, editor.as_ref()).await {
                 Ok(report) => {
                     let text = serde_json::to_string(&report)

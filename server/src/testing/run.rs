@@ -18,27 +18,48 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const EDITOR_PROBE: Duration = Duration::from_millis(500);
+/// A focused editor answers in milliseconds, but an unfocused one throttles its main loop.
+const EDITOR_PROBE: Duration = Duration::from_secs(3);
 const SUITES: [Suite; 3] = [Suite::Dotnet, Suite::Gdscript, Suite::Scene];
 
-/// Brief connection (<= 500 ms) to the editor to read `godot.status`. Never fails.
-pub async fn fetch_editor_info(ws: &mut WsClient) -> Option<EditorInfo> {
-    if !ws.try_connect_brief(EDITOR_PROBE).await {
-        return None;
+/// Brief connection to the editor to read `godot.status` (see `probe_editor`).
+pub async fn fetch_editor_info(ws: &mut WsClient) -> Result<Option<EditorInfo>, String> {
+    probe_editor(ws, EDITOR_PROBE).await
+}
+
+/// `Ok(None)`: no editor is listening (closed), so discovery by folder is legitimate.
+/// `Err`: an editor accepted the connection but did not answer `godot.status` within
+/// `budget`. Falling back to folder discovery then could silently pick another project.
+pub async fn probe_editor(
+    ws: &mut WsClient,
+    budget: Duration,
+) -> Result<Option<EditorInfo>, String> {
+    if !ws.try_connect_brief(budget).await {
+        return Ok(None);
     }
-    let res = tokio::time::timeout(EDITOR_PROBE, ws.call("godot.status", &json!({}))).await;
+    let res = tokio::time::timeout(budget, ws.call("godot.status", &json!({}))).await;
     ws.close().await;
-    let val = res.ok()?.ok()?;
+    let val = match res {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return Err(format!("Godot editor rejected godot.status: {}", e.message)),
+        Err(_) => {
+            return Err(format!(
+                "Godot editor is connected but did not answer godot.status within {}ms; \
+                 retry, or pass `project` / set `godot_project_dir` in godot-bridge.json",
+                budget.as_millis()
+            ))
+        }
+    };
     let path = |k: &str| {
         val.get(k)
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
     };
-    Some(EditorInfo {
+    Ok(Some(EditorInfo {
         executable: path("executable_path"),
         project_dir: path("project_dir"),
-    })
+    }))
 }
 
 enum Plan {

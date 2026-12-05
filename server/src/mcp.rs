@@ -51,7 +51,10 @@ impl McpServer {
         &self.ws_client
     }
 
-    pub fn extract_client_identity(params: Option<&Value>, env_client: Option<&str>) -> ClientIdentity {
+    pub fn extract_client_identity(
+        params: Option<&Value>,
+        env_client: Option<&str>,
+    ) -> ClientIdentity {
         let client_info = params.and_then(|p| p.get("clientInfo"));
         let client_name = client_info
             .and_then(|ci| ci.get("name"))
@@ -228,11 +231,26 @@ impl McpServer {
         };
 
         let wire_cmd = spec.wire_cmd;
+        let local = spec.local;
         let post_process = spec.post_process;
         let args = match params_obj.get("arguments") {
             Some(Value::Null) | None => json!({}),
             Some(v) => v.clone(),
         };
+
+        if let Some(handler) = local {
+            let call_result = match handler(&mut self.ws_client, args).await {
+                Ok(content) => CallToolResult {
+                    content,
+                    is_error: false,
+                },
+                Err(err) => error_call_result(&err),
+            };
+            return json_rpc_ok(
+                req_id,
+                serde_json::to_value(call_result).unwrap_or_default(),
+            );
+        }
 
         let call_result = match self.ws_client.call(wire_cmd, &args).await {
             Ok(result) => {

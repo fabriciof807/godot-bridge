@@ -14,12 +14,12 @@ O **Godot 4 Live Bridge** substitui fluxos tradicionais baseados em `godot --hea
 
 1. **Zero Headless / Zero GUT:**
    - Toda inspeção de árvore de cena, mutação de nós/propriedades, execução do projeto, interação com UI e validação de estado ocorre ao vivo no editor aberto e na instância em execução.
-   - Nenhum processo `godot --headless` é disparado pelo servidor MCP.
+   - O servidor MCP não dispara `godot --headless` para inspeção, edição ou execução do projeto. A única exceção é `godot_run_tests` (12ª tool; ver `docs/specs/godot_run_tests.md`), que inicia processos filhos isolados e com limite de tempo, nunca usa `--import`/`--editor` e não escreve em `.godot/`.
 2. **Anti-Overengineering e Extensibilidade:**
    - O núcleo de transporte (JSON-RPC `stdio` ↔ WebSocket local ↔ `EngineDebugger`) é pequeno, agnóstico ao domínio e desacoplado dos comandos.
    - Todos os comandos são despachados via **Registry Pattern**: adicionar uma nova tool no futuro exige apenas registrar a definição da tool no proxy MCP e o handler correspondente em GDScript, sem tocar na camada de rede ou framing.
 3. **Economia de Contexto (Surface Mínima):**
-   - Expor **11 tools MCP** atômicas e bem tipadas (dentro da janela de 8–12).
+   - Expor **12 tools MCP** atômicas e bem tipadas (dentro da janela de 8–12).
    - Payloads JSON compactos: campos vazios, nulos ou valores padrão triviais são omitidos; retângulos usam tuplas inteiras `[x, y, w, h]`; árvores possuem `max_depth` e filtros; capturas de imagem em pixels são sob demanda.
 
 ---
@@ -106,7 +106,7 @@ sequenceDiagram
 
     Note over Agent,Proxy: Inicialização (funciona mesmo com Godot fechada)
     Agent->>Proxy: JSON-RPC initialize / tools/list
-    Proxy-->>Agent: Lista das 11 tools + schemas
+    Proxy-->>Agent: Lista das 12 tools + schemas
 
     Note over Agent,Editor: Fluxo 1 - Tool de Editor (ex.: editor_scene_tree)
     Agent->>Proxy: tools/call("editor_scene_tree", params)
@@ -209,9 +209,9 @@ Para evitar serializar megabytes de base64 dentro da main thread do GDScript e d
 
 ---
 
-## 4. Catálogo de Tools (11 Tools — v1.1)
+## 4. Catálogo de Tools (12 Tools — v1.1 + `godot_run_tests`)
 
-Todas as 11 tools abaixo respeitam o limite máximo (8–12) e cobrem o ciclo completo **Inspeção → Edição → Execução → Visão de UI/Cena → Interação → Asserção → Telemetria**.
+Todas as 12 tools respeitam o limite máximo (8–12) e cobrem o ciclo completo **Inspeção → Edição → Execução → Visão de UI/Cena → Interação → Asserção → Telemetria**.
 
 ---
 
@@ -478,6 +478,21 @@ Todas as 11 tools abaixo respeitam o limite máximo (8–12) e cobrem o ciclo co
 }
 ```
 
+### 12. `godot_run_tests` (handler local, sem `wire_cmd`)
+- **Descrição curta:** Roda os testes do projeto (.NET, GDScript, checks de cena) em processos filhos isolados e devolve um único JSON compacto. Funciona com o editor fechado. Especificação completa: [`docs/specs/godot_run_tests.md`](docs/specs/godot_run_tests.md).
+- **Schema de Entrada (todos opcionais):** `suite` (`"dotnet" | "gdscript" | "scene" | "all"`, padrão `all`), `filter` (`string`), `paths` (`string[]`), `timeout_ms` (`integer`, mín. 1000), `fail_fast`, `include_logs`, `render` (`boolean`), `build` (`"auto" | "always" | "never"`).
+- **Resposta Compacta:** `ok`, `suite`, `summary`, `suites[]` e `failures[]`. Teste falhando não é erro de tool (`isError: false`, `ok: false`); parâmetros inválidos dão `INVALID_PARAMS`.
+- **CLI equivalente:** `godot-bridge-mcp test [flags]` imprime o mesmo JSON; exit code `0` (ok), `1` (não ok), `2` (uso/configuração). Configuração opcional em `godot-bridge.json`.
+```json
+{
+  "ok": false,
+  "suite": "gdscript",
+  "summary": { "total": 3, "passed": 2, "failed": 1, "skipped": 0, "not_run": 0, "duration_ms": 120 },
+  "suites": [ { "name": "gdscript", "status": "failed", "passed": 2, "failed": 1, "duration_ms": 120 } ],
+  "failures": [ { "suite": "gdscript", "kind": "assertion", "test": "tests/test_inventory.gd::test_stack_merges", "message": "expected 2, got 3" } ]
+}
+```
+
 ---
 
 ## 5. Protocolo de Extensão (Registry Pattern)
@@ -542,7 +557,8 @@ godot-bridge/
 │   │   ├── main.rs                  # Entrypoint stdio MCP + leitura de env (GODOT_BRIDGE_URL)
 │   │   ├── mcp.rs                   # Loop JSON-RPC 2.0 (initialize, tools/list, tools/call)
 │   │   ├── ws_client.rs             # Cliente WebSocket (tokio-tungstenite) com lazy connect + timeout
-│   │   └── tools.rs                 # ToolRegistry declarativo (as 11 tools + post_process)
+│   │   ├── tools.rs                 # ToolRegistry declarativo (as 12 tools + post_process)
+│   │   └── testing/                 # godot_run_tests: config, descoberta, dotnet, godot, run, report
 │   └── tests/
 │       └── mcp_proxy.rs             # Testes unitários/integração com servidor WebSocket mockado
 ├── addons/
@@ -550,6 +566,7 @@ godot-bridge/
 │       ├── plugin.cfg
 │       ├── plugin.gd                # EditorPlugin: TCPServer + WebSocketPeer + EditorRegistry + Play/Stop
 │       ├── debugger_bridge.gd       # EditorDebuggerPlugin: ponte "bridge:*" e timeouts
+│       ├── testing/                     # runner.tscn/.gd, assert.gd, error_capture.gd (godot_run_tests)
 │       ├── shared/
 │       │   ├── command_registry.gd  # Registry pattern compartilhado (Editor e Runtime)
 │       │   └── variant_codec.gd     # Conversão segura JSON <-> Vector2/Color/Rect2/NodePath
@@ -645,6 +662,6 @@ Para manter a ponte enxuta e evitar expansão desnecessária de escopo na v1, fi
 - **LSP / DAP Customizado:** Nada de breakpoints, step-over, call stack frame inspection ou Language Server próprio (usar o LSP nativo da Godot quando necessário).
 - **Gravação de Vídeo / Streaming Contínuo:** Sem captura contínua de frames, WebRTC, GIF ou MJPEG; a visão em pixels é estritamente sob demanda (`runtime_screenshot`).
 - **Autoria Complexa de Recursos Binários e Shaders:** Sem editores visuais/estruturados para `ShaderMaterial`, `AnimationTree`, `TileMapLayer` painting, geração de meshes 3D ou importação de assets binários.
-- **Execução Headless / Integração GUT ou GdUnit4:** Proibido por princípio arquitetural.
+- **Execução Headless / Integração GUT ou GdUnit4:** Proibido por princípio arquitetural, restrito a GUT/GdUnit4 (frameworks de terceiros). O runner nativo de `godot_run_tests` (processos filhos isolados) é a exceção aprovada; ver `docs/specs/godot_run_tests.md`.
 - **Rede Remota / Autenticação / Multi-Instância:** Bind restrito a `127.0.0.1` sem TLS/OAuth; v1 controla uma única instância de editor e sua sessão ativa de debug.
 - **Refatoração Semântica de GDScript:** A ponte lê/escreve propriedades e cenas; edição de código `.gd` continua sendo feita diretamente nos arquivos do workspace pelas ferramentas padrão do agente.

@@ -127,7 +127,7 @@ async fn initialize_and_tools_list_work_when_godot_closed() {
         .await;
     assert!(notif_resp.is_none());
 
-    // tools/list must list all 11 tools without connecting to WebSocket.
+    // tools/list must list all 12 tools without connecting to WebSocket.
     let list_resp = server
         .handle_line(
             &json!({
@@ -142,7 +142,7 @@ async fn initialize_and_tools_list_work_when_godot_closed() {
 
     let list_json: Value = serde_json::from_str(&list_resp).unwrap();
     let tools = list_json["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 11);
+    assert_eq!(tools.len(), 12);
 
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
@@ -159,8 +159,28 @@ async fn initialize_and_tools_list_work_when_godot_closed() {
             "runtime_input",
             "runtime_eval",
             "runtime_logs",
+            "godot_run_tests",
         ]
     );
+    let rt = tools
+        .iter()
+        .find(|t| t["name"] == "godot_run_tests")
+        .unwrap();
+    let schema = &rt["inputSchema"];
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(
+        schema["properties"]["suite"]["enum"],
+        json!(["dotnet", "gdscript", "scene", "all"])
+    );
+    assert_eq!(
+        schema["properties"]["build"]["enum"],
+        json!(["auto", "always", "never"])
+    );
+    assert_eq!(schema["properties"]["timeout_ms"]["minimum"], 1000);
+    assert_eq!(schema["properties"]["paths"]["items"]["type"], "string");
+    for k in ["fail_fast", "include_logs", "render"] {
+        assert_eq!(schema["properties"][k]["type"], "boolean");
+    }
     assert!(!server.ws_client().is_connected());
 }
 
@@ -232,11 +252,7 @@ async fn all_tools_forward_wire_commands_and_reuse_connection() {
             "editor.scene_file",
             json!({ "action": "list_open" }),
         ),
-        (
-            "editor_run",
-            "editor.run",
-            json!({ "action": "play_main" }),
-        ),
+        ("editor_run", "editor.run", json!({ "action": "play_main" })),
         (
             "editor_eval",
             "editor.eval",
@@ -302,10 +318,7 @@ async fn all_tools_forward_wire_commands_and_reuse_connection() {
 #[tokio::test]
 async fn runtime_screenshot_attaches_base64_image_content_when_include_image_true() {
     let temp_dir = std::env::temp_dir();
-    let shot_path = temp_dir.join(format!(
-        "godot_bridge_test_shot_{}.png",
-        std::process::id()
-    ));
+    let shot_path = temp_dir.join(format!("godot_bridge_test_shot_{}.png", std::process::id()));
     // Minimal PNG-like bytes for testing base64 encoding
     let fake_png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
     tokio::fs::write(&shot_path, &fake_png).await.unwrap();
@@ -427,8 +440,10 @@ async fn godot_error_and_timeout_map_to_is_error_true() {
         }
     });
 
-    let mut timeout_server =
-        McpServer::new(WsClient::with_timeout(silent_url, Duration::from_millis(100)));
+    let mut timeout_server = McpServer::new(WsClient::with_timeout(
+        silent_url,
+        Duration::from_millis(100),
+    ));
     let timeout_resp = timeout_server
         .handle_line(
             &json!({
@@ -446,9 +461,12 @@ async fn godot_error_and_timeout_map_to_is_error_true() {
         .unwrap();
     let timeout_json: Value = serde_json::from_str(&timeout_resp).unwrap();
     assert_eq!(timeout_json["result"]["isError"], true);
-    let err: Value =
-        serde_json::from_str(timeout_json["result"]["content"][0]["text"].as_str().unwrap())
-            .unwrap();
+    let err: Value = serde_json::from_str(
+        timeout_json["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(err["code"], "TIMEOUT");
 }
 
@@ -562,10 +580,12 @@ async fn v1_1_schemas_and_forwarding_support_new_actions_resources_and_modes() {
     );
 
     let runtime_eval = find_tool("runtime_eval");
-    assert!(runtime_eval["inputSchema"]["properties"]["properties"]["description"]
-        .as_str()
-        .unwrap()
-        .contains("Callable"));
+    assert!(
+        runtime_eval["inputSchema"]["properties"]["properties"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Callable")
+    );
 
     // Verify forwarding of v1.1 payloads.
     let v1_1_cases = vec![
@@ -955,4 +975,39 @@ async fn run_stdio_proactively_connects_when_godot_open_and_stays_resilient_when
     assert_eq!(j2["result"], json!({}));
 
     closed_task.await.unwrap();
+}
+
+async fn call_tool(server: &mut McpServer, args: Value) -> Value {
+    let resp = server
+        .handle_line(
+            &json!({"jsonrpc":"2.0","id":77,"method":"tools/call",
+                "params":{"name":"godot_run_tests","arguments":args}})
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    serde_json::from_str(&resp).unwrap()
+}
+
+#[tokio::test]
+async fn run_tests_invalid_params_returns_invalid_params_error() {
+    let url = unused_ws_url().await;
+    let mut server = McpServer::new(WsClient::with_timeout(url, Duration::from_millis(500)));
+    let v = call_tool(&mut server, json!({"suite": "core"})).await;
+    assert_eq!(v["result"]["isError"], true);
+    let text = v["result"]["content"][0]["text"].as_str().unwrap();
+    let e: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(e["code"], "INVALID_PARAMS");
+}
+
+#[tokio::test]
+async fn run_tests_runs_locally_without_godot_and_reports_no_tests() {
+    let url = unused_ws_url().await;
+    let mut server = McpServer::new(WsClient::with_timeout(url, Duration::from_millis(500)));
+    let dir = tempfile::tempdir().unwrap();
+    let v = call_tool(&mut server, json!({"project": dir.path()})).await;
+    assert!(v["result"].get("isError").is_none());
+    let text = v["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("\"ok\":false"), "{text}");
+    assert!(text.contains("no_tests_run"), "{text}");
 }

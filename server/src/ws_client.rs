@@ -80,6 +80,14 @@ impl BridgeError {
         }
     }
 
+    pub fn invalid_params(message: impl Into<String>, details: Option<Value>) -> Self {
+        Self {
+            code: "INVALID_PARAMS".to_string(),
+            message: message.into(),
+            details,
+        }
+    }
+
     pub fn internal(message: impl Into<String>, details: Option<Value>) -> Self {
         Self {
             code: "INTERNAL_ERROR".to_string(),
@@ -369,7 +377,10 @@ impl WsClient {
                     }
 
                     return Err(resp.error.unwrap_or_else(|| {
-                        BridgeError::internal("Editor returned ok=false without error payload", None)
+                        BridgeError::internal(
+                            "Editor returned ok=false without error payload",
+                            None,
+                        )
                     }));
                 }
                 Some(Ok(Message::Ping(data))) => {

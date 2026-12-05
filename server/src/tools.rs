@@ -1,4 +1,5 @@
-use crate::ws_client::BridgeError;
+use crate::testing::{run, Env, RunParams};
+use crate::ws_client::{BridgeError, WsClient};
 use base64::Engine;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -23,12 +24,19 @@ pub type PostProcessFuture =
 
 pub type PostProcessFn = fn(&Value, Value) -> PostProcessFuture;
 
+pub type LocalFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<ContentBlock>, BridgeError>> + Send + 'a>>;
+
+/// Handler executed inside the proxy instead of forwarding a wire command.
+pub type LocalHandlerFn = for<'a> fn(&'a mut WsClient, Value) -> LocalFuture<'a>;
+
 pub struct ToolSpec {
     pub name: &'static str,
     pub description: &'static str,
     pub input_schema: Value,
     pub wire_cmd: &'static str,
     pub post_process: Option<PostProcessFn>,
+    pub local: Option<LocalHandlerFn>,
 }
 
 pub struct ToolRegistry {
@@ -55,6 +63,7 @@ impl ToolRegistry {
                     }),
                     wire_cmd: "godot.status",
                     post_process: None,
+                    local: None,
                 },
                 ToolSpec {
                     name: "editor_scene_tree",
@@ -81,6 +90,7 @@ impl ToolRegistry {
                     }),
                     wire_cmd: "editor.scene_tree",
                     post_process: None,
+                    local: None,
                 },
                 ToolSpec {
                     name: "editor_mutate_scene",
@@ -161,6 +171,7 @@ impl ToolRegistry {
                     }),
                     wire_cmd: "editor.mutate_scene",
                     post_process: None,
+                    local: None,
                 },
                 ToolSpec {
                     name: "editor_scene_file",
@@ -189,6 +200,7 @@ impl ToolRegistry {
                     }),
                     wire_cmd: "editor.scene_file",
                     post_process: None,
+                    local: None,
                 },
                 ToolSpec {
                     name: "editor_run",
@@ -214,6 +226,7 @@ impl ToolRegistry {
                     }),
                     wire_cmd: "editor.run",
                     post_process: None,
+                    local: None,
                 },
                 ToolSpec {
                     name: "editor_eval",
@@ -234,6 +247,7 @@ impl ToolRegistry {
                     }),
                     wire_cmd: "editor.eval",
                     post_process: None,
+                    local: None,
                 },
                 ToolSpec {
                     name: "runtime_ui_tree",
@@ -273,6 +287,7 @@ impl ToolRegistry {
                     }),
                     wire_cmd: "runtime.ui_tree",
                     post_process: None,
+                    local: None,
                 },
                 ToolSpec {
                     name: "runtime_screenshot",
@@ -300,6 +315,7 @@ impl ToolRegistry {
                     }),
                     wire_cmd: "runtime.screenshot",
                     post_process: Some(post_process_screenshot),
+                    local: None,
                 },
                 ToolSpec {
                     name: "runtime_input",
@@ -332,6 +348,7 @@ impl ToolRegistry {
                     }),
                     wire_cmd: "runtime.input",
                     post_process: None,
+                    local: None,
                 },
                 ToolSpec {
                     name: "runtime_eval",
@@ -363,6 +380,7 @@ impl ToolRegistry {
                     }),
                     wire_cmd: "runtime.eval",
                     post_process: None,
+                    local: None,
                 },
                 ToolSpec {
                     name: "runtime_logs",
@@ -397,6 +415,44 @@ impl ToolRegistry {
                     }),
                     wire_cmd: "runtime.logs",
                     post_process: None,
+                    local: None,
+                },
+                ToolSpec {
+                    name: "godot_run_tests",
+                    description: "Runs the project's tests locally (dotnet, GdUnit-free GDScript, scene tests) and returns a compact JSON report. Works with the Godot editor closed.",
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "suite": {
+                                "type": "string",
+                                "enum": ["dotnet", "gdscript", "scene", "all"],
+                                "description": "Suite to run (default: all)"
+                            },
+                            "filter": { "type": "string", "description": "Test name filter" },
+                            "paths": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Restrict to these test files or directories"
+                            },
+                            "timeout_ms": {
+                                "type": "integer",
+                                "minimum": 1000,
+                                "description": "Overall timeout per suite in milliseconds"
+                            },
+                            "fail_fast": { "type": "boolean", "description": "Stop after the first failing suite" },
+                            "include_logs": { "type": "boolean", "description": "Include engine log output in the report" },
+                            "render": { "type": "boolean", "description": "Run Godot with rendering enabled" },
+                            "build": {
+                                "type": "string",
+                                "enum": ["auto", "always", "never"],
+                                "description": "Whether to build .NET projects before testing (default: auto)"
+                            }
+                        },
+                        "additionalProperties": false
+                    }),
+                    wire_cmd: "",
+                    post_process: None,
+                    local: Some(local_run_tests),
                 },
             ],
         }
@@ -424,15 +480,12 @@ fn post_process_screenshot(args: &Value, result: Value) -> PostProcessFuture {
         let mut blocks = vec![ContentBlock::Text { text }];
 
         if include_image {
-            let path = result
-                .get("path")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    BridgeError::internal(
-                        "runtime_screenshot response missing 'path' field",
-                        Some(result.clone()),
-                    )
-                })?;
+            let path = result.get("path").and_then(|v| v.as_str()).ok_or_else(|| {
+                BridgeError::internal(
+                    "runtime_screenshot response missing 'path' field",
+                    Some(result.clone()),
+                )
+            })?;
 
             let png_bytes = tokio::fs::read(path).await.map_err(|e| {
                 BridgeError::internal(
@@ -449,5 +502,20 @@ fn post_process_screenshot(args: &Value, result: Value) -> PostProcessFuture {
         }
 
         Ok(blocks)
+    })
+}
+
+fn local_run_tests(ws: &mut WsClient, args: Value) -> LocalFuture<'_> {
+    Box::pin(async move {
+        let params =
+            RunParams::from_json(&args).map_err(|m| BridgeError::invalid_params(m, None))?;
+        let editor = run::fetch_editor_info(ws).await;
+        let report = run::run_tests(&params, &Env::from_process(), editor.as_ref())
+            .await
+            .map_err(|m| BridgeError::internal(m, None))?;
+        let text = serde_json::to_string(&report).map_err(|e| {
+            BridgeError::internal(format!("Failed to serialize test report: {e}"), None)
+        })?;
+        Ok(vec![ContentBlock::Text { text }])
     })
 }

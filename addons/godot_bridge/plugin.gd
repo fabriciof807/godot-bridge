@@ -405,6 +405,8 @@ func _cmd_godot_status(_params: Dictionary, respond: Callable) -> void:
 		"active_scene": active_scene,
 		"scene_dirty": scene_dirty,
 		"runtime_state": "running" if running else "stopped",
+		"executable_path": OS.get_executable_path(),
+		"project_dir": ProjectSettings.globalize_path("res://").trim_suffix("/"),
 	}
 	if running:
 		var info: Dictionary = _debugger_bridge.get_runtime_info()

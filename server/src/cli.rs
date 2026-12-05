@@ -1,3 +1,4 @@
+use crate::testing::RunParams;
 use crate::ws_client::{resolve_bridge_url, ClientIdentity, WsClient};
 use include_dir::{include_dir, Dir};
 use serde::Serialize;
@@ -42,6 +43,9 @@ pub enum Command {
     Doctor {
         url: Option<String>,
         json: bool,
+    },
+    Test {
+        params: RunParams,
     },
 }
 
@@ -128,7 +132,9 @@ impl McpClient {
             Self::Opencode => Some(home.join(".config").join("opencode").join("opencode.json")),
             Self::Gemini => Some(home.join(".gemini").join("settings.json")),
             Self::Pi => Some(home.join(".pi").join("agent").join("mcp.json")),
-            Self::AntigravityCli => Some(home.join(".gemini").join("config").join("mcp_config.json")),
+            Self::AntigravityCli => {
+                Some(home.join(".gemini").join("config").join("mcp_config.json"))
+            }
             Self::AntigravityDesktop => {
                 let antigravity_path = home
                     .join(".gemini")
@@ -175,10 +181,17 @@ USAGE:
     godot-bridge-mcp mcp-config <CLIENT> [--write <DIR>] [--scope project|global] [--port <PORT>] [--remove]
     godot-bridge-mcp agents detect [--project <DIR>] [--json]
     godot-bridge-mcp doctor [--url <WS_URL>] [--json]
+    godot-bridge-mcp test [--suite all|dotnet|gdscript|scene] [--filter <S>] [--path <P>]...
+                          [--timeout-ms <N>] [--fail-fast] [--include-logs] [--render]
+                          [--build auto|always|never] [--project <DIR>]
     godot-bridge-mcp --help | -h
     godot-bridge-mcp --version | -V
 
 SUBCOMMANDS:
+    test [flags]
+        Runs the project's test suites and prints the same JSON as the godot_run_tests
+        tool. Exit code: 0 when ok, 1 when not ok, 2 on usage or configuration error.
+
     install-addon <PROJECT> [--force]
         Embeds and installs addons/godot_bridge into <PROJECT>/addons/godot_bridge/
         and enables it in <PROJECT>/project.godot under [editor_plugins].
@@ -240,6 +253,7 @@ where
         "mcp-config" => parse_mcp_config(&rest[1..]),
         "agents" => parse_agents(&rest[1..]),
         "doctor" => parse_doctor(&rest[1..]),
+        "test" => parse_test(&rest[1..]),
         unknown => Err(format!(
             "Unknown argument '{unknown}'. Run 'godot-bridge-mcp --help' for usage."
         )),
@@ -439,6 +453,66 @@ fn parse_doctor(args: &[String]) -> Result<Command, String> {
     Ok(Command::Doctor { url, json })
 }
 
+fn parse_test(args: &[String]) -> Result<Command, String> {
+    let mut obj = Map::new();
+    let mut paths: Vec<Value> = Vec::new();
+    let mut i = 0;
+    let value = |i: &mut usize, flag: &str| -> Result<String, String> {
+        *i += 1;
+        args.get(*i)
+            .cloned()
+            .ok_or_else(|| format!("Missing value after {flag}."))
+    };
+
+    while i < args.len() {
+        let flag = args[i].as_str();
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--suite" => {
+                obj.insert("suite".into(), json!(value(&mut i, flag)?));
+            }
+            "--filter" => {
+                obj.insert("filter".into(), json!(value(&mut i, flag)?));
+            }
+            "--path" => paths.push(json!(value(&mut i, flag)?)),
+            "--timeout-ms" => {
+                let raw = value(&mut i, flag)?;
+                let n: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("Invalid --timeout-ms '{raw}': expected an integer."))?;
+                obj.insert("timeout_ms".into(), json!(n));
+            }
+            "--fail-fast" => {
+                obj.insert("fail_fast".into(), json!(true));
+            }
+            "--include-logs" => {
+                obj.insert("include_logs".into(), json!(true));
+            }
+            "--render" => {
+                obj.insert("render".into(), json!(true));
+            }
+            "--build" => {
+                obj.insert("build".into(), json!(value(&mut i, flag)?));
+            }
+            "--project" => {
+                obj.insert("project".into(), json!(value(&mut i, flag)?));
+            }
+            f if f.starts_with('-') => return Err(format!("Unknown flag '{f}' for test.")),
+            arg => {
+                return Err(format!(
+                    "Unexpected positional argument '{arg}' for test. Use --path <P>."
+                ));
+            }
+        }
+        i += 1;
+    }
+    if !paths.is_empty() {
+        obj.insert("paths".into(), Value::Array(paths));
+    }
+    let params = RunParams::from_json(&Value::Object(obj))?;
+    Ok(Command::Test { params })
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct InstallReport {
     pub created: usize,
@@ -523,7 +597,11 @@ fn copy_embedded_dir(
 }
 
 pub fn enable_plugin_in_project_godot(content: &str) -> (String, bool) {
-    let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let line_ending = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let mut lines: Vec<String> = content.lines().map(ToString::to_string).collect();
     let had_trailing_newline = content.ends_with('\n');
 
@@ -700,7 +778,8 @@ pub fn render_mcp_config_with_port(
     match client {
         McpClient::Codex => {
             let escaped = escape_toml_basic_string(&bin);
-            let mut out = format!("[mcp_servers.{SERVER_NAME}]\ncommand = \"{escaped}\"\nargs = []");
+            let mut out =
+                format!("[mcp_servers.{SERVER_NAME}]\ncommand = \"{escaped}\"\nargs = []");
             if let Some(p) = env_port {
                 out.push_str(&format!(
                     "\n\n[mcp_servers.{SERVER_NAME}.env]\nGODOT_BRIDGE_PORT = \"{p}\""
@@ -1130,7 +1209,11 @@ fn is_client_configured_at(client: McpClient, path: &Path) -> bool {
         McpClient::Codex => raw.lines().any(|line| is_codex_server_header(line.trim())),
         McpClient::Opencode => serde_json::from_str::<Value>(&raw)
             .ok()
-            .and_then(|v| v.get("mcp")?.as_object().map(|m| m.contains_key(SERVER_NAME)))
+            .and_then(|v| {
+                v.get("mcp")?
+                    .as_object()
+                    .map(|m| m.contains_key(SERVER_NAME))
+            })
             .unwrap_or(false),
         _ => serde_json::from_str::<Value>(&raw)
             .ok()
@@ -1362,8 +1445,7 @@ pub fn run_cli(cmd: Command) -> Result<(), String> {
             port,
             remove,
         } => {
-            let exe =
-                std::env::current_exe().unwrap_or_else(|_| PathBuf::from("godot-bridge-mcp"));
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("godot-bridge-mcp"));
             if remove {
                 let home = user_home_dir();
                 let target = resolve_mcp_config_target(
@@ -1397,8 +1479,7 @@ pub fn run_cli(cmd: Command) -> Result<(), String> {
             Ok(())
         }
         Command::AgentsDetect { project_dir, json } => {
-            let exe =
-                std::env::current_exe().unwrap_or_else(|_| PathBuf::from("godot-bridge-mcp"));
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("godot-bridge-mcp"));
             let home = user_home_dir();
             let path_env = std::env::var_os("PATH");
             let report = detect_agents(
@@ -1435,6 +1516,7 @@ pub fn run_cli(cmd: Command) -> Result<(), String> {
             Ok(())
         }
         Command::Doctor { .. } => unreachable!("Doctor is handled asynchronously in main"),
+        Command::Test { .. } => unreachable!("Test is handled asynchronously in main"),
         Command::Serve => unreachable!("Serve is handled in main"),
     }
 }

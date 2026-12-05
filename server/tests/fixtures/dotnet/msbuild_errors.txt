@@ -1,0 +1,7 @@
+  Determining projects to restore...
+/src/game/Inventory.cs(12,5): error CS1002: ; expected [/src/game/Game.csproj]
+C:\src\game\Player.cs(7,13): error CS0103: The name 'foo' does not exist in the current context [C:\src\game\Game.csproj]
+/src/game/Inventory.cs(12,5): error CS1002: ; expected [/src/game/Game.csproj]
+/src/game/Warn.cs(3,1): warning CS0168: The variable 'x' is declared but never used [/src/game/Game.csproj]
+Build FAILED.
+    2 Error(s)

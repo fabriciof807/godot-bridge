@@ -120,7 +120,7 @@ Running `godot-bridge-mcp` with no arguments starts the `stdio` MCP proxy (for e
 
 ---
 
-## Available MCP Tools (11)
+## Available MCP Tools (12)
 
 | Tool | Wire Command | Description |
 | :--- | :--- | :--- |
@@ -135,6 +135,7 @@ Running `godot-bridge-mcp` with no arguments starts the `stdio` MCP proxy (for e
 | `runtime_input` | `runtime.input` | Synthesizes real input steps (`click`, `move`, `drag`, `key`, `type_text`, `action`) via `Input.parse_input_event()`, resolving `node_path` targets automatically. |
 | `runtime_eval` | `runtime.eval` | Reads node properties (automatically invoking zero-argument `Callable` methods such as `is_on_floor`) or evaluates a GDScript `Expression` on a live node, with optional `assert_eq` / `assert_truthy` checks. |
 | `runtime_logs` | `runtime.logs` | Incrementally fetches runtime logs (`since_id`, `levels`, `limit`, `clear`) from a bounded ring buffer. |
+| `godot_run_tests` | *(local)* | Runs the project's tests (.NET, GDScript, scene checks) in isolated child processes and returns one compact JSON report. Does not need the editor open. See [Running project tests](#running-project-tests). |
 
 ---
 
@@ -221,12 +222,127 @@ Running `godot-bridge-mcp` with no arguments starts the `stdio` MCP proxy (for e
 
 ---
 
+## Running project tests
+
+`godot_run_tests` runs the project's own tests and returns a single compact, deterministic JSON report (summary, per-suite counts, and only the failure details). It is orchestrated by the Rust proxy in isolated, time-limited child processes (never inside the editor or a running game), works with the editor closed, and never passes `--import`/`--editor` to Godot or writes to `.godot/`. It needs neither GUT nor .NET unless the project uses them.
+
+Call `godot_run_tests` with no arguments to run everything that is detected. Suites (run in this fixed order for `all`, only those detected/configured): `dotnet` (`dotnet test`, VSTest or Microsoft.Testing.Platform, results via TRX), `gdscript` (plain `test_*.gd` scripts, always headless) and `scene` (`test_*.gd` that need a SceneTree).
+
+```json
+{
+  "suite": "all",
+  "filter": "sword_wave",
+  "paths": ["game/tests/scene_checks/test_vfx_sandbox.gd"],
+  "timeout_ms": 60000,
+  "fail_fast": false,
+  "include_logs": false,
+  "render": false,
+  "build": "auto"
+}
+```
+
+All fields are optional. A failing test is **not** a tool error: the result has `isError: false` and `ok: false`. Example result:
+
+```json
+{
+  "ok": false,
+  "suite": "all",
+  "summary": { "total": 48, "passed": 46, "failed": 2, "skipped": 0, "not_run": 0, "duration_ms": 612 },
+  "suites": [
+    { "name": "dotnet", "status": "passed", "passed": 42, "failed": 0, "duration_ms": 210 },
+    { "name": "gdscript", "status": "not_detected" },
+    { "name": "scene", "status": "failed", "passed": 4, "failed": 2, "duration_ms": 402 }
+  ],
+  "failures": [
+    {
+      "suite": "scene",
+      "kind": "engine_error",
+      "test": "game/tests/scene_checks/test_vfx_sandbox.gd::test_sword_wave_spawns_without_errors",
+      "message": "Shader compilation error in sword_wave.gdshader:14",
+      "file": "game/presentation/vfx/shaders/sword_wave.gdshader",
+      "line": 14,
+      "engine_errors": ["ERROR shader_compile: Unknown identifier 'qi_color'"]
+    }
+  ]
+}
+```
+
+`ok` is true only when nothing failed, no suite timed out or crashed, there was no compile/infra error, and at least one test ran (zero tests gives a `no_tests_run` failure explaining why).
+
+### Writing GDScript tests
+
+Files named `test_*.gd`, anywhere inside the Godot project (not under `addons/`, `.godot/` or hidden dirs). Every `test_*` method runs in declaration order and may `await`. `before_each`/`after_each` are optional. Assertions are recorded without aborting the test; any engine error (`push_error`, script error, shader error) raised during a test fails it as `engine_error`.
+
+```gdscript
+# test_inventory.gd
+const Assert = preload("res://addons/godot_bridge/testing/assert.gd")
+
+func test_stack_merges() -> void:
+	var inv := Inventory.new()
+	inv.add("potion", 2)
+	Assert.eq(inv.count("potion"), 2)
+```
+
+Available assertions: `Assert.eq`, `Assert.approx`, `Assert.is_true`, `Assert.not_null`, `Assert.no_errors`.
+
+Classification is by the top-level `extends`: none, `RefCounted`, `Object` or `Resource` goes to `gdscript`; `SceneTree`/`MainLoop` scripts (legacy `-s` style) are ignored; anything else (`Node`, `Control`, a custom class, `extends "res://..."`) goes to `scene`. Directories set in `godot-bridge.json` override this.
+
+### Configuration (`godot-bridge.json`)
+
+Optional, in the workspace root (searched from the cwd upwards to the git root). All keys are optional and unknown keys are rejected.
+
+```json
+{
+  "godot_project_dir": "game",
+  "godot_executable": "/opt/godot/godot-mono",
+  "timeout_ms": 60000,
+  "build": "auto",
+  "dotnet_runner": "auto",
+  "tests": {
+    "dotnet":   { "projects": ["tests/Core.Tests/Core.Tests.csproj"], "timeout_ms": 180000 },
+    "gdscript": { "dirs": ["game/tests/unit"] },
+    "scene":    { "dirs": ["game/tests/scene_checks"], "render": false, "timeout_ms": 90000,
+                  "render_command_prefix": ["env", "-u", "WAYLAND_DISPLAY", "xvfb-run", "-a"],
+                  "godot_args": ["--rendering-driver", "opengl3"] }
+  }
+}
+```
+
+The Godot executable is resolved from `godot_executable`, then `GODOT_BIN`, then the connected editor, then `PATH` (`godot`, `godot4`, `godot-mono`). Suite timeout precedence: call, then `tests.<suite>.timeout_ms`, then global `timeout_ms`, then 60000 ms. `GODOT_BRIDGE_TIMEOUT_MS` does not apply to this tool.
+
+### Rendering, shaders and .NET builds
+
+- `render: true` (scene suite only) runs Godot without `--headless`, so shaders are really compiled on the GPU. To keep it off your desktop (or in CI), set `render_command_prefix` to `["env", "-u", "WAYLAND_DISPLAY", "xvfb-run", "-a"]`; unsetting `WAYLAND_DISPLAY` stops Godot from opening a window in the real Wayland compositor.
+- Xvfb has no DRI3 and cannot present Vulkan (Forward+). Use `"godot_args": ["--rendering-driver", "opengl3"]` with it. Pipeline errors specific to Vulkan/Forward+ only show up on a real display.
+- `build` (`auto`, `always`, `never`) controls building the game's `.csproj` before `gdscript`/`scene` runs on .NET Godot projects.
+- Long suites: raise the tool-call timeout in your MCP client, since the call blocks until the suite finishes (or hits its own timeout).
+
+### CLI: `godot-bridge-mcp test`
+
+Same code and same JSON as the `godot_run_tests` tool, for terminals and CI:
+
+```bash
+godot-bridge-mcp test [--suite all|dotnet|gdscript|scene] [--filter <S>] [--path <P>]... \
+                      [--timeout-ms <N>] [--fail-fast] [--include-logs] [--render] \
+                      [--build auto|always|never] [--project <DIR>]
+```
+
+Exit codes: `0` when `ok`, `1` when not `ok`, `2` on usage or configuration error (message on stderr).
+
+---
+
 ## Running Tests
 
 Run the Rust proxy integration tests (uses a mocked WebSocket server):
 
 ```bash
 cargo test --manifest-path server/Cargo.toml
+```
+
+Opt-in tests that need a real Godot (`godot_runner`) or `dotnet` plus NuGet access and Xvfb (`e2e_testing`) are `#[ignore]`d by default:
+
+```bash
+cargo test --manifest-path server/Cargo.toml --test godot_runner --test e2e_testing -- --ignored
 ```
 
 Run the Godot headless validation tests:

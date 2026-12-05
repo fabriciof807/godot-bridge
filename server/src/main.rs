@@ -69,6 +69,26 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        Command::Test { params } => {
+            let env = godot_bridge_mcp::testing::Env::from_process();
+            let mut ws = WsClient::with_timeout(resolve_bridge_url(), resolve_timeout());
+            let editor = godot_bridge_mcp::testing::run::fetch_editor_info(&mut ws).await;
+            match godot_bridge_mcp::testing::run::run_tests(&params, &env, editor.as_ref()).await {
+                Ok(report) => {
+                    let text = serde_json::to_string(&report)
+                        .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":"{e}"}}"#));
+                    println!("{text}");
+                    let _ = std::io::stdout().flush();
+                    if !report.ok {
+                        std::process::exit(1);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Error: {err}");
+                    std::process::exit(2);
+                }
+            }
+        }
         other => {
             if let Err(err) = run_cli(other) {
                 eprintln!("Error: {err}");

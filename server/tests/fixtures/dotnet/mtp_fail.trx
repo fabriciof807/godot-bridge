@@ -1,0 +1,55 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="6f69c27f-9c82-4914-a2bc-5b5f1afba37c" name="@endeavouros 2026-12-04 23:31:23.1430326" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-04T23:31:22.96275Z" queuing="2026-12-04T23:31:22.96275Z" start="2026-12-04T23:31:22.96275Z" finish="2026-12-04T23:31:23.1437134Z" />
+  <TestSettings name="default" id="88c313e4-bd7e-4c13-a587-092e1ad72128">
+    <Deployment runDeploymentRoot="_endeavouros_2026-12-04_23_31_23.1430326" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="8d99f176-0f2a-490b-8219-1ff1ef62b01e" testId="16d67a98-c24d-811b-9178-c05321a5d06b" testName="Skipme" computerName="endeavouros" duration="00:00:00.0000000" startTime="2026-12-04T23:31:23.0951496+00:00" endTime="2026-12-04T23:31:23.1065890+00:00" testType="13CDC9D9-DDB5-4fa4-A97D-D965CCFC6D4B" outcome="NotExecuted" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" relativeResultsDirectory="8d99f176-0f2a-490b-8219-1ff1ef62b01e" />
+    <UnitTestResult executionId="45083e16-d94c-4502-81dc-db2692b8d429" testId="14fd3019-7c88-832d-9fe3-1ac079ec8169" testName="Test1_Ok" computerName="endeavouros" duration="00:00:00.0067546" startTime="2026-12-04T23:31:23.0951497+00:00" endTime="2026-12-04T23:31:23.1178839+00:00" testType="13CDC9D9-DDB5-4fa4-A97D-D965CCFC6D4B" outcome="Passed" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" relativeResultsDirectory="45083e16-d94c-4502-81dc-db2692b8d429" />
+    <UnitTestResult executionId="2f680a06-b908-4707-9eb3-7278c48a8759" testId="18af98b6-7b18-8635-bd92-5818a566b63b" testName="Boom" computerName="endeavouros" duration="00:00:00.0179030" startTime="2026-12-04T23:31:23.0951504+00:00" endTime="2026-12-04T23:31:23.1294999+00:00" testType="13CDC9D9-DDB5-4fa4-A97D-D965CCFC6D4B" outcome="Failed" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" relativeResultsDirectory="2f680a06-b908-4707-9eb3-7278c48a8759">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.AreEqual failed. Expected:&lt;1&gt;. Actual:&lt;2&gt;. 'expected' expression: '1', 'actual' expression: '2'.</Message>
+          <StackTrace>   at Microsoft.VisualStudio.TestTools.UnitTesting.Assert.ThrowAssertAreEqualFailed(Object expected, Object actual, String userMessage) in /_/src/TestFramework/TestFramework/Assertions/Assert.AreEqual.cs:line 665
+   at Microsoft.VisualStudio.TestTools.UnitTesting.Assert.AreEqual[T](T expected, T actual, IEqualityComparer`1 comparer, String message, String expectedExpression, String actualExpression) in /_/src/TestFramework/TestFramework/Assertions/Assert.AreEqual.cs:line 492
+   at Microsoft.VisualStudio.TestTools.UnitTesting.Assert.AreEqual[T](T expected, T actual, String message, String expectedExpression, String actualExpression) in /_/src/TestFramework/TestFramework/Assertions/Assert.AreEqual.cs:line 405
+   at T.Test1.Boom() in /work/proj/T/Test1.cs:line 4
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Skipme" storage="/work/proj/t/bin/debug/net10.0/t.dll" id="16d67a98-c24d-811b-9178-c05321a5d06b">
+      <Execution id="8d99f176-0f2a-490b-8219-1ff1ef62b01e" />
+      <TestMethod codeBase="/work/proj/T/bin/Debug/net10.0/T.dll" adapterTypeName="executor://MSTestExtension/4.0.1" className="T.Test1" name="Skipme" />
+    </UnitTest>
+    <UnitTest name="Test1_Ok" storage="/work/proj/t/bin/debug/net10.0/t.dll" id="14fd3019-7c88-832d-9fe3-1ac079ec8169">
+      <Execution id="45083e16-d94c-4502-81dc-db2692b8d429" />
+      <TestMethod codeBase="/work/proj/T/bin/Debug/net10.0/T.dll" adapterTypeName="executor://MSTestExtension/4.0.1" className="T.Test1" name="Test1_Ok" />
+    </UnitTest>
+    <UnitTest name="Boom" storage="/work/proj/t/bin/debug/net10.0/t.dll" id="18af98b6-7b18-8635-bd92-5818a566b63b">
+      <Execution id="2f680a06-b908-4707-9eb3-7278c48a8759" />
+      <TestMethod codeBase="/work/proj/T/bin/Debug/net10.0/T.dll" adapterTypeName="executor://MSTestExtension/4.0.1" className="T.Test1" name="Boom" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="16d67a98-c24d-811b-9178-c05321a5d06b" executionId="8d99f176-0f2a-490b-8219-1ff1ef62b01e" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" />
+    <TestEntry testId="14fd3019-7c88-832d-9fe3-1ac079ec8169" executionId="45083e16-d94c-4502-81dc-db2692b8d429" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" />
+    <TestEntry testId="18af98b6-7b18-8635-bd92-5818a566b63b" executionId="2f680a06-b908-4707-9eb3-7278c48a8759" testListId="8C84FA94-04C1-424b-9868-57A2D4851A1D" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8C84FA94-04C1-424b-9868-57A2D4851A1D" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="3" executed="2" passed="1" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="1" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <RunInfos>
+      <RunInfo computerName="endeavouros" outcome="Error" timestamp="2026-12-04T23:31:23.1515134">
+        <Text>Exit code indicates failure: '2'. Please refer to https://aka.ms/testingplatform/exitcodes for more information.</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

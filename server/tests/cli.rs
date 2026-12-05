@@ -371,9 +371,13 @@ fn mcp_config_supports_pi_and_antigravity_clients_with_scope_resolution() {
     let bin = Path::new("/usr/local/bin/godot-bridge-mcp");
 
     // Pi project scope -> .pi/mcp.json
-    let pi_proj_target =
-        resolve_mcp_config_target(McpClient::Pi, ConfigScope::Project, Some(&proj), Some(&home))
-            .unwrap();
+    let pi_proj_target = resolve_mcp_config_target(
+        McpClient::Pi,
+        ConfigScope::Project,
+        Some(&proj),
+        Some(&home),
+    )
+    .unwrap();
     assert_eq!(pi_proj_target, proj.join(".pi/mcp.json"));
     write_mcp_config_at(McpClient::Pi, &pi_proj_target, bin, None).unwrap();
     let pi_proj_val: Value =
@@ -418,7 +422,11 @@ fn mcp_config_supports_pi_and_antigravity_clients_with_scope_resolution() {
 
     let ag_desk_alt = home.join(".gemini/antigravity/mcp_config.json");
     fs::create_dir_all(ag_desk_alt.parent().unwrap()).unwrap();
-    fs::write(&ag_desk_alt, r#"{"mcpServers":{"existing":{"command":"x"}}}"#).unwrap();
+    fs::write(
+        &ag_desk_alt,
+        r#"{"mcpServers":{"existing":{"command":"x"}}}"#,
+    )
+    .unwrap();
 
     let ag_desk_existing = resolve_mcp_config_target(
         McpClient::AntigravityDesktop,
@@ -605,7 +613,12 @@ fn detect_agents_reports_installed_configured_and_legacy_gemini_correctly() {
     )
     .unwrap();
 
-    let report = detect_agents(Some(&proj), self_bin, Some(&home), Some(bin_dir.as_os_str()));
+    let report = detect_agents(
+        Some(&proj),
+        self_bin,
+        Some(&home),
+        Some(bin_dir.as_os_str()),
+    );
     let json_val = serde_json::to_value(&report).unwrap();
     assert_eq!(json_val["binary_path"], "/opt/godot-bridge-mcp");
     assert_eq!(json_val["version"], env!("CARGO_PKG_VERSION"));
@@ -674,7 +687,12 @@ fn detect_agents_reports_installed_configured_and_legacy_gemini_correctly() {
     // Now create ~/.gemini/settings.json -> legacy gemini must appear
     fs::create_dir_all(home.join(".gemini")).unwrap();
     fs::write(home.join(".gemini/settings.json"), "{}").unwrap();
-    let with_gemini = detect_agents(Some(&proj), self_bin, Some(&home), Some(bin_dir.as_os_str()));
+    let with_gemini = detect_agents(
+        Some(&proj),
+        self_bin,
+        Some(&home),
+        Some(bin_dir.as_os_str()),
+    );
     let gemini = with_gemini
         .agents
         .iter()
@@ -758,4 +776,112 @@ async fn doctor_reports_ok_with_latency_and_identity_against_mock_ws_and_handles
     assert_eq!(stdout_json["ok"], false);
     assert_eq!(stdout_json["url"], dead_url);
     assert!(stdout_json["error"].as_str().is_some());
+}
+
+#[test]
+fn parse_test_subcommand_flags() {
+    use godot_bridge_mcp::testing::report::{Suite, SuiteSel};
+    use godot_bridge_mcp::testing::{BuildMode, RunParams};
+    let cmd = parse_args([
+        "godot-bridge-mcp",
+        "test",
+        "--suite",
+        "scene",
+        "--filter",
+        "foo",
+        "--path",
+        "a.gd",
+        "--path",
+        "b.gd",
+        "--timeout-ms",
+        "5000",
+        "--fail-fast",
+        "--include-logs",
+        "--render",
+        "--build",
+        "never",
+        "--project",
+        "/tmp/p",
+    ])
+    .unwrap();
+    let Command::Test { params } = cmd else {
+        panic!("expected Test")
+    };
+    let expected = RunParams {
+        suite: SuiteSel::One(Suite::Scene),
+        filter: Some("foo".into()),
+        paths: vec!["a.gd".into(), "b.gd".into()],
+        timeout_ms: Some(5000),
+        fail_fast: true,
+        include_logs: true,
+        render: Some(true),
+        build: Some(BuildMode::Never),
+        project: Some(PathBuf::from("/tmp/p")),
+    };
+    assert_eq!(params, expected);
+    assert!(matches!(
+        parse_args(["godot-bridge-mcp", "test"]).unwrap(),
+        Command::Test { .. }
+    ));
+}
+
+#[test]
+fn parse_test_subcommand_errors() {
+    assert!(parse_args(["godot-bridge-mcp", "test", "--suite", "core"]).is_err());
+    assert!(parse_args(["godot-bridge-mcp", "test", "--timeout-ms", "10"]).is_err());
+    assert!(parse_args(["godot-bridge-mcp", "test", "--timeout-ms", "x"]).is_err());
+    assert!(parse_args(["godot-bridge-mcp", "test", "--bogus"]).is_err());
+    assert!(parse_args(["godot-bridge-mcp", "test", "--suite"]).is_err());
+    assert_eq!(
+        parse_args(["godot-bridge-mcp", "test", "--help"]).unwrap(),
+        Command::Help
+    );
+    assert!(godot_bridge_mcp::cli::help_text().contains("godot-bridge-mcp test"));
+}
+
+fn run_test_bin(cwd: &Path, args: &[&str]) -> std::process::Output {
+    StdCommand::new(env!("CARGO_BIN_EXE_godot-bridge-mcp"))
+        .arg("test")
+        .args(args)
+        .current_dir(cwd)
+        .env("GODOT_BRIDGE_URL", "ws://127.0.0.1:1")
+        .output()
+        .expect("run binary")
+}
+
+#[test]
+fn test_subcommand_empty_workspace_exits_1_with_no_tests_run() {
+    let dir = temp_dir("test_empty");
+    let out = run_test_bin(&dir, &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "stdout={stdout}");
+    assert!(stdout.contains("\"kind\":\"no_tests_run\""), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_subcommand_ambiguous_project_exits_2() {
+    let dir = temp_dir("test_ambig");
+    for sub in ["a", "b"] {
+        fs::create_dir_all(dir.join(sub)).unwrap();
+        fs::write(dir.join(sub).join("project.godot"), "").unwrap();
+    }
+    let out = run_test_bin(&dir, &["--project", dir.to_str().unwrap()]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.stderr.is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_subcommand_usage_error_exits_2() {
+    let dir = temp_dir("test_usage");
+    let out = run_test_bin(&dir, &["--suite", "core"]);
+    assert_eq!(out.status.code(), Some(2));
+    let _ = fs::remove_dir_all(&dir);
 }

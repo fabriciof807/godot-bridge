@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// A focused editor answers in milliseconds, but an unfocused one throttles its main loop.
-const EDITOR_PROBE: Duration = Duration::from_secs(3);
+const EDITOR_PROBE: Duration = Duration::from_secs(10);
 const SUITES: [Suite; 3] = [Suite::Dotnet, Suite::Gdscript, Suite::Scene];
 
 /// Brief connection to the editor to read `godot.status` (see `probe_editor`).

@@ -14,6 +14,8 @@ const SOFTWARE_ADAPTER_MARKERS := [
 func sample(tree: SceneTree, opts: Dictionary) -> Dictionary:
 	var warmup_frames := maxi(0, int(opts.get("warmup_frames", 60)))
 	var sample_frames := maxi(1, int(opts.get("sample_frames", 180)))
+	var min_warmup_ms := maxi(0, int(opts.get("min_warmup_ms", 0)))
+	var min_sample_ms := maxi(0, int(opts.get("min_sample_ms", 0)))
 	var is_headless := DisplayServer.get_name().to_lower() == "headless"
 
 	var vp_rid: RID = RID()
@@ -22,8 +24,11 @@ func sample(tree: SceneTree, opts: Dictionary) -> Dictionary:
 		if vp_rid.is_valid():
 			RenderingServer.viewport_set_measure_render_time(vp_rid, true)
 
-	for _i in range(warmup_frames):
+	var warmup_start_ms := Time.get_ticks_msec()
+	var warmed := 0
+	while warmed < warmup_frames or (min_warmup_ms > 0 and (Time.get_ticks_msec() - warmup_start_ms) < min_warmup_ms):
 		await tree.process_frame
+		warmed += 1
 
 	var orphan_start := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
 
@@ -38,11 +43,14 @@ func sample(tree: SceneTree, opts: Dictionary) -> Dictionary:
 	var vram_mb: Array[float] = []
 	var nodes: Array[float] = []
 
+	var sample_start_ms := Time.get_ticks_msec()
 	var prev_usec := Time.get_ticks_usec()
 	var gpu_nonzero := false
+	var sampled := 0
 
-	for _i in range(sample_frames):
+	while sampled < sample_frames or (min_sample_ms > 0 and (Time.get_ticks_msec() - sample_start_ms) < min_sample_ms):
 		await tree.process_frame
+		sampled += 1
 		var now_usec := Time.get_ticks_usec()
 		var dt_ms := float(now_usec - prev_usec) / 1000.0
 		prev_usec = now_usec
@@ -64,6 +72,7 @@ func sample(tree: SceneTree, opts: Dictionary) -> Dictionary:
 					gpu_nonzero = true
 				render_gpu_ms.append(gpu_t)
 
+	var sample_duration_ms := Time.get_ticks_msec() - sample_start_ms
 	var orphan_end := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
 
 	var adapter := "" if is_headless else RenderingServer.get_video_adapter_name()
@@ -112,8 +121,9 @@ func sample(tree: SceneTree, opts: Dictionary) -> Dictionary:
 		"vsync": vsync,
 		"unbounded": bool(opts.get("unbounded", false)),
 		"seed": int(opts.get("seed", 42)),
-		"warmup_frames": warmup_frames,
-		"sample_frames": sample_frames,
+		"warmup_frames": warmed,
+		"sample_frames": sampled,
+		"sample_duration_ms": sample_duration_ms,
 	}
 
 	return {

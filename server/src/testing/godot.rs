@@ -268,6 +268,10 @@ pub fn interpret_events_with_gates(
             Some("file_error") => {
                 let file = ev.get("file").and_then(Value::as_str).unwrap_or("");
                 let rel = workspace_relative(file, ws, project_dir);
+                let kind = match ev.get("kind").and_then(Value::as_str) {
+                    Some("infra") => FailureKind::Infra,
+                    _ => FailureKind::CompileError,
+                };
                 let msg = ev
                     .get("message")
                     .and_then(Value::as_str)
@@ -278,7 +282,7 @@ pub fn interpret_events_with_gates(
                 }
                 failures.push(Failure {
                     suite,
-                    kind: FailureKind::CompileError,
+                    kind,
                     test: None,
                     message: msg,
                     file: Some(rel.clone()),

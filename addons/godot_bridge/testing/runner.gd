@@ -74,6 +74,15 @@ func _run() -> void:
 			file_errors.append(loaded["error"])
 			continue
 		var script: Script = loaded["script"]
+		var fw := _detect_unsupported_framework(script)
+		if not fw.is_empty():
+			file_errors.append({
+				"ev": "file_error",
+				"file": file,
+				"kind": "infra",
+				"message": "Unsupported test framework (%s) in %s: godot_run_tests only executes native Assert-based tests. Run it with its own runner instead." % [fw, file]
+			})
+			continue
 		var names := _test_names(script)
 		discovered += names.size()
 		var selected: Array = []
@@ -101,6 +110,8 @@ func _run() -> void:
 			host = inst
 			add_child(host)
 		for tname in entry["tests"]:
+			if not is_instance_valid(inst):
+				break
 			var id := "%s::%s" % [entry["file"], tname]
 			_emit({"ev": "test_start", "id": id, "index": index})
 			index += 1
@@ -109,10 +120,10 @@ func _run() -> void:
 			if fail_fast and res.get("status") == "failed":
 				stop = true
 				break
-		if host != null:
+		if host != null and is_instance_valid(host):
 			host.queue_free()
 			await get_tree().process_frame
-		elif inst != null and not (inst is RefCounted):
+		elif inst != null and is_instance_valid(inst) and not (inst is RefCounted):
 			inst.free()
 
 	_emit({"ev": "suite_end"})
@@ -121,6 +132,24 @@ func _run() -> void:
 	if _capture != null:
 		_capture.uninstall()
 		_capture = null
+
+
+func _detect_unsupported_framework(script: Script) -> String:
+	var cur: Script = script
+	while cur != null:
+		var rpath := cur.resource_path.to_lower()
+		if rpath.contains("/addons/gut/"):
+			return "GUT"
+		if rpath.contains("/addons/gdunit4/"):
+			return "GdUnit4"
+		if cur.has_method(&"get_global_name"):
+			var gname := str(cur.call(&"get_global_name"))
+			if gname == "GutTest":
+				return "GUT"
+			if gname == "GdUnitTestSuite":
+				return "GdUnit4"
+		cur = cur.get_base_script()
+	return ""
 
 
 func _load_script(file: String) -> Dictionary:
@@ -228,5 +257,8 @@ func _run_test(
 
 
 func _queue_free_children(host: Node) -> void:
+	if not is_instance_valid(host):
+		return
 	for c in host.get_children():
-		c.queue_free()
+		if is_instance_valid(c) and not c.is_queued_for_deletion():
+			c.queue_free()

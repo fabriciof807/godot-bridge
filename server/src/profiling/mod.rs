@@ -162,13 +162,15 @@ pub struct ProfileEnvironment {
     pub seed: u64,
     pub warmup_frames: u32,
     pub sample_frames: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ProfileMetrics {
     pub frame_ms: SeriesStats,
-    pub process_ms: SeriesStats,
-    pub physics_ms: SeriesStats,
+    pub process_ms: Option<SeriesStats>,
+    pub physics_ms: Option<SeriesStats>,
     pub render_cpu_ms: Option<SeriesStats>,
     pub render_gpu_ms: Option<SeriesStats>,
     pub draw_calls: Option<SeriesStats>,
@@ -209,6 +211,7 @@ pub enum Bottleneck {
     Balanced,
     InconclusiveHeadless,
     InconclusiveSoftwareGpu,
+    InconclusiveShortRun,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -291,14 +294,22 @@ pub fn compute_memory_stats(values: &[f64]) -> MemoryStats {
     }
 }
 
+fn fmt_opt_ms(s: Option<&SeriesStats>) -> String {
+    match s {
+        Some(v) => format!("{}ms", v.p95),
+        None => "n/a".to_string(),
+    }
+}
+
 /// Classifies the dominant bottleneck from aggregated metrics and environment metadata.
 pub fn classify_bottleneck(env: &ProfileEnvironment, m: &ProfileMetrics) -> ProfileDiagnosis {
     if env.renderer == "headless" {
         return ProfileDiagnosis {
             bottleneck: Bottleneck::InconclusiveHeadless,
             summary: format!(
-                "headless mode: CPU process p95={}ms, physics p95={}ms (GPU/render metrics unavailable)",
-                m.process_ms.p95, m.physics_ms.p95
+                "headless mode: CPU process p95={}, physics p95={} (GPU/render metrics unavailable)",
+                fmt_opt_ms(m.process_ms.as_ref()),
+                fmt_opt_ms(m.physics_ms.as_ref())
             ),
         };
     }
@@ -306,10 +317,29 @@ pub fn classify_bottleneck(env: &ProfileEnvironment, m: &ProfileMetrics) -> Prof
         return ProfileDiagnosis {
             bottleneck: Bottleneck::InconclusiveSoftwareGpu,
             summary: format!(
-                "software renderer ({}): draw_calls p95={}, CPU process p95={}ms (GPU timing not representative)",
+                "software renderer ({}): draw_calls p95={}, CPU process p95={} (GPU timing not representative)",
                 env.video_adapter,
                 m.draw_calls.as_ref().map_or(0.0, |d| d.p95),
-                m.process_ms.p95
+                fmt_opt_ms(m.process_ms.as_ref())
+            ),
+        };
+    }
+
+    let (Some(proc_stats), Some(phys_stats)) = (m.process_ms.as_ref(), m.physics_ms.as_ref()) else {
+        return ProfileDiagnosis {
+            bottleneck: Bottleneck::InconclusiveShortRun,
+            summary: format!(
+                "sample window too short ({}ms) or stale CPU monitor: Godot TIME_PROCESS/TIME_PHYSICS_PROCESS update once per second",
+                env.sample_duration_ms.unwrap_or(0)
+            ),
+        };
+    };
+    if env.sample_duration_ms.is_some_and(|d| d < 1000) {
+        return ProfileDiagnosis {
+            bottleneck: Bottleneck::InconclusiveShortRun,
+            summary: format!(
+                "sample window ({}ms < 1000ms) too short for reliable 1s CPU monitors",
+                env.sample_duration_ms.unwrap_or(0)
             ),
         };
     }
@@ -318,7 +348,7 @@ pub fn classify_bottleneck(env: &ProfileEnvironment, m: &ProfileMetrics) -> Prof
     let frame_p95 = m.frame_ms.p95.max(0.01);
     let render_cpu_p95 = m.render_cpu_ms.as_ref().map_or(0.0, |r| r.p95);
     let render_gpu_p95 = m.render_gpu_ms.as_ref().map(|r| r.p95);
-    let cpu_total_p95 = m.process_ms.p95 + m.physics_ms.p95 + render_cpu_p95;
+    let cpu_total_p95 = proc_stats.p95 + phys_stats.p95 + render_cpu_p95;
 
     // Detect VSync / compositor pacing cap when frame_ms stays pinned to refresh interval
     // while measured CPU and GPU work are both well below the frame duration.
@@ -337,7 +367,7 @@ pub fn classify_bottleneck(env: &ProfileEnvironment, m: &ProfileMetrics) -> Prof
     }
 
     if let Some(gpu_p95) = render_gpu_p95 {
-        if gpu_p95 >= 0.50 * frame_p95 && gpu_p95 > m.process_ms.p95 {
+        if gpu_p95 >= 0.50 * frame_p95 && gpu_p95 > proc_stats.p95 {
             return ProfileDiagnosis {
                 bottleneck: Bottleneck::GpuRender,
                 summary: format!(
@@ -348,22 +378,22 @@ pub fn classify_bottleneck(env: &ProfileEnvironment, m: &ProfileMetrics) -> Prof
         }
     }
 
-    if m.process_ms.p95 >= 0.50 * frame_p95 && m.process_ms.p95 >= m.physics_ms.p95 {
+    if proc_stats.p95 >= 0.50 * frame_p95 && proc_stats.p95 >= phys_stats.p95 {
         return ProfileDiagnosis {
             bottleneck: Bottleneck::CpuScript,
             summary: format!(
                 "p95 frame_ms ({}ms) dominated by TIME_PROCESS ({}ms)",
-                m.frame_ms.p95, m.process_ms.p95
+                m.frame_ms.p95, proc_stats.p95
             ),
         };
     }
 
-    if m.physics_ms.p95 >= 0.40 * frame_p95 {
+    if phys_stats.p95 >= 0.40 * frame_p95 {
         return ProfileDiagnosis {
             bottleneck: Bottleneck::CpuPhysics,
             summary: format!(
                 "p95 frame_ms ({}ms) dominated by TIME_PHYSICS_PROCESS ({}ms)",
-                m.frame_ms.p95, m.physics_ms.p95
+                m.frame_ms.p95, phys_stats.p95
             ),
         };
     }
@@ -382,7 +412,7 @@ pub fn classify_bottleneck(env: &ProfileEnvironment, m: &ProfileMetrics) -> Prof
         bottleneck: Bottleneck::Balanced,
         summary: format!(
             "balanced frame_ms p95={}ms (process={}ms, physics={}ms, render_cpu={}ms)",
-            m.frame_ms.p95, m.process_ms.p95, m.physics_ms.p95, render_cpu_p95
+            m.frame_ms.p95, proc_stats.p95, phys_stats.p95, render_cpu_p95
         ),
     }
 }
@@ -412,12 +442,12 @@ fn evaluate_budgets(
         check(
             "process_ms.p95",
             b.process_ms_p95,
-            Some(metrics.process_ms.p95),
+            metrics.process_ms.as_ref().map(|x| x.p95),
         );
         check(
             "physics_ms.p95",
             b.physics_ms_p95,
-            Some(metrics.physics_ms.p95),
+            metrics.physics_ms.as_ref().map(|x| x.p95),
         );
         check(
             "draw_calls.p95",
@@ -596,6 +626,43 @@ fn scan_output_for_profile(
     )
 }
 
+fn cpu_monitors_are_stale(
+    sample_duration_ms: Option<u64>,
+    frame_ms: &SeriesStats,
+    proc_vals: Option<&[f64]>,
+) -> bool {
+    if sample_duration_ms.is_some_and(|d| d < 1000) {
+        return true;
+    }
+    if let Some(vals) = proc_vals {
+        if !vals.is_empty() {
+            let mut min_v = f64::INFINITY;
+            let mut max_v = f64::NEG_INFINITY;
+            let mut sum = 0.0;
+            let mut count = 0usize;
+            for &v in vals {
+                if v.is_finite() {
+                    if v < min_v {
+                        min_v = v;
+                    }
+                    if v > max_v {
+                        max_v = v;
+                    }
+                    sum += v;
+                    count += 1;
+                }
+            }
+            if count > 0 && (max_v - min_v) < 0.01 {
+                let mean = sum / (count as f64);
+                if frame_ms.max > 0.0 && mean > frame_ms.max * 1.5 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Builds a compact `ProfileReport` from the raw collector/probe JSON payload + optional process outcome.
 pub fn build_profile_report(
     mode: ProfileMode,
@@ -686,6 +753,7 @@ pub fn build_profile_report(
             .get("sample_frames")
             .and_then(Value::as_u64)
             .unwrap_or(0) as u32,
+        sample_duration_ms: env_v.get("sample_duration_ms").and_then(Value::as_u64),
     };
 
     let s = raw.get("samples").unwrap_or(&Value::Null);
@@ -697,22 +765,23 @@ pub fn build_profile_report(
             p99: 0.0,
             max: 0.0,
         });
-    let process_ms = parse_f64_array(s.get("process_ms"))
-        .and_then(|v| compute_series_stats(&v))
-        .unwrap_or(SeriesStats {
-            mean: 0.0,
-            p95: 0.0,
-            p99: 0.0,
-            max: 0.0,
-        });
-    let physics_ms = parse_f64_array(s.get("physics_ms"))
-        .and_then(|v| compute_series_stats(&v))
-        .unwrap_or(SeriesStats {
-            mean: 0.0,
-            p95: 0.0,
-            p99: 0.0,
-            max: 0.0,
-        });
+    let proc_raw = parse_f64_array(s.get("process_ms"));
+    let phys_raw = parse_f64_array(s.get("physics_ms"));
+    let stale_cpu = cpu_monitors_are_stale(
+        environment.sample_duration_ms,
+        &frame_ms,
+        proc_raw.as_deref(),
+    );
+    let process_ms = if stale_cpu {
+        None
+    } else {
+        proc_raw.and_then(|v| compute_series_stats(&v))
+    };
+    let physics_ms = if stale_cpu {
+        None
+    } else {
+        phys_raw.and_then(|v| compute_series_stats(&v))
+    };
     let render_cpu_ms =
         parse_f64_array(s.get("render_cpu_ms")).and_then(|v| compute_series_stats(&v));
     let render_gpu_ms =
@@ -925,6 +994,9 @@ pub async fn run_profile(
         })
         .unwrap_or(!params.smoke_only);
 
+    let min_warmup_ms: u64 = if params.smoke_only { 0 } else { 1100 };
+    let min_sample_ms: u64 = if params.smoke_only { 0 } else { 1100 };
+
     if mode == ProfileMode::Live {
         let Some(ws_cli) = ws_client else {
             return Err("live profiling requires an active WebSocket connection to the Godot Editor".into());
@@ -936,6 +1008,8 @@ pub async fn run_profile(
                 &json!({
                     "warmup_frames": warmup_frames,
                     "sample_frames": sample_frames,
+                    "min_warmup_ms": min_warmup_ms,
+                    "min_sample_ms": min_sample_ms,
                     "unbounded": unbounded,
                     "seed": seed,
                 }),
@@ -1051,6 +1125,8 @@ pub async fn run_profile(
         "result_path": result_path.to_string_lossy(),
         "warmup_frames": warmup_frames,
         "sample_frames": sample_frames,
+        "min_warmup_ms": min_warmup_ms,
+        "min_sample_ms": min_sample_ms,
         "unbounded": unbounded,
         "seed": seed,
     });

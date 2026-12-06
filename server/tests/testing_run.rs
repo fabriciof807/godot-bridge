@@ -251,3 +251,22 @@ async fn invalid_config_is_err() {
     let p = params_ws(&fx, json!({}));
     assert!(run_tests(&p, &env(&fx, true), None).await.is_err());
 }
+
+#[tokio::test]
+async fn gut_test_is_rejected_as_infra_and_never_reports_passed() {
+    let fx = fixture();
+    write(
+        &fx.ws.join("game/t/test_gut.gd"),
+        "extends GutTest\nfunc test_bad():\n\tassert_eq(1, 2)\n",
+    );
+    fake_godot(&fx, EVENTS_OK);
+    let r = run_tests(&params_ws(&fx, json!({})), &env(&fx, true), None)
+        .await
+        .unwrap();
+    assert!(!r.ok);
+    assert_eq!(r.summary.passed, 0);
+    assert_eq!(r.failures.len(), 1);
+    assert_eq!(r.failures[0].kind, FailureKind::Infra);
+    assert!(r.failures[0].message.contains("GUT"), "{:?}", r.failures[0]);
+    assert!(!fx.marker.exists(), "Godot runner should not be spawned for unsupported-only suite");
+}

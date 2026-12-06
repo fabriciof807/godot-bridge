@@ -17,6 +17,7 @@ pub enum ScriptClass {
     Gdscript,
     Scene,
     Ignored,
+    UnsupportedFramework(&'static str),
 }
 
 fn skipped_dir(name: &str) -> bool {
@@ -123,7 +124,7 @@ fn skip_args(s: &str) -> &str {
 
 enum Extends {
     Ident(String),
-    Path,
+    Path(String),
 }
 
 /// Finds the top-level `extends`, stopping at the first non-header statement.
@@ -141,8 +142,13 @@ fn top_level_extends(source: &str) -> Option<Extends> {
                 rest = r[end..].trim_start();
             } else {
                 let r = keyword(rest, "extends")?.trim_start();
-                if r.starts_with('"') || r.starts_with('\'') {
-                    return Some(Extends::Path);
+                if let Some(q) = r.chars().next().filter(|&c| c == '"' || c == '\'') {
+                    let after = &r[1..];
+                    let path = after
+                        .find(q)
+                        .map(|i| after[..i].to_string())
+                        .unwrap_or_default();
+                    return Some(Extends::Path(path));
                 }
                 let end = r
                     .find(|c: char| !(is_ident_char(c) || c == '.'))
@@ -154,13 +160,37 @@ fn top_level_extends(source: &str) -> Option<Extends> {
     None
 }
 
+/// Detects third-party GDScript test frameworks (e.g. GUT, GdUnit4) that `runner.gd` cannot execute.
+pub fn detect_unsupported_framework(source: &str) -> Option<&'static str> {
+    match top_level_extends(source)? {
+        Extends::Ident(name) => match name.as_str() {
+            "GutTest" => Some("GUT"),
+            "GdUnitTestSuite" => Some("GdUnit4"),
+            _ => None,
+        },
+        Extends::Path(path) => {
+            let lower = path.to_ascii_lowercase();
+            if lower.contains("addons/gut/") {
+                Some("GUT")
+            } else if lower.contains("addons/gdunit4/") {
+                Some("GdUnit4")
+            } else {
+                None
+            }
+        }
+    }
+}
+
 pub fn classify_script(source: &str) -> ScriptClass {
     if !source.lines().any(|l| l.contains("func test_")) {
         return ScriptClass::Ignored;
     }
+    if let Some(fw) = detect_unsupported_framework(source) {
+        return ScriptClass::UnsupportedFramework(fw);
+    }
     match top_level_extends(source) {
         None => ScriptClass::Gdscript,
-        Some(Extends::Path) => ScriptClass::Scene,
+        Some(Extends::Path(_)) => ScriptClass::Scene,
         Some(Extends::Ident(name)) => match name.as_str() {
             "RefCounted" | "Object" | "Resource" => ScriptClass::Gdscript,
             "SceneTree" | "MainLoop" => ScriptClass::Ignored,
@@ -243,7 +273,9 @@ pub fn discover_gd_tests(
                     .unwrap_or(ScriptClass::Ignored);
                 matches!(
                     (class, suite),
-                    (ScriptClass::Gdscript, Suite::Gdscript) | (ScriptClass::Scene, Suite::Scene)
+                    (ScriptClass::Gdscript, Suite::Gdscript)
+                        | (ScriptClass::Scene, Suite::Scene)
+                        | (ScriptClass::UnsupportedFramework(_), Suite::Scene)
                 )
             });
         }

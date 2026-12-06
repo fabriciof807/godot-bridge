@@ -23,6 +23,7 @@ fn env_base(renderer: &str, software: bool, refresh: Option<f64>) -> ProfileEnvi
         seed: 42,
         warmup_frames: 60,
         sample_frames: 180,
+        sample_duration_ms: Some(1500),
     }
 }
 
@@ -38,8 +39,8 @@ fn s(v: f64) -> SeriesStats {
 fn metrics_base(frame: f64, proc_ms: f64, phys_ms: f64, r_cpu: Option<f64>, r_gpu: Option<f64>) -> ProfileMetrics {
     ProfileMetrics {
         frame_ms: s(frame),
-        process_ms: s(proc_ms),
-        physics_ms: s(phys_ms),
+        process_ms: Some(s(proc_ms)),
+        physics_ms: Some(s(phys_ms)),
         render_cpu_ms: r_cpu.map(s),
         render_gpu_ms: r_gpu.map(s),
         draw_calls: Some(s(100.0)),
@@ -220,7 +221,79 @@ fn report_gates_without_and_with_budgets() {
         Some(&budgets),
     );
     assert!(!rep_budget.ok);
-    assert_eq!(rep_budget.budget_violations[0].metric, "frame_ms.p95");
+    assert_eq!(
+        rep_budget.budget_violations[0].metric,
+        "frame_ms.p95"
+    );
+
+    // Short run (< 1000ms) with stale 101ms TIME_PROCESS must drop process_ms/physics_ms
+    // and classify as InconclusiveShortRun instead of CpuScript.
+    let raw_short = json!({
+        "ok": true,
+        "scene": "res://main.tscn",
+        "environment": {
+            "renderer": "forward_plus",
+            "video_adapter": "AMD Radeon",
+            "software_renderer": false,
+            "refresh_rate_hz": 60.0,
+            "vsync": false,
+            "unbounded": true,
+            "seed": 42,
+            "warmup_frames": 10,
+            "sample_frames": 30,
+            "sample_duration_ms": 400
+        },
+        "samples": {
+            "frame_ms": [10.0, 12.0, 15.0],
+            "process_ms": [101.0, 101.0, 101.0],
+            "physics_ms": [5.0, 5.0, 5.0],
+            "render_cpu_ms": [1.0, 1.0, 1.0],
+            "render_gpu_ms": [2.0, 2.0, 2.0],
+            "draw_calls": [100.0, 100.0, 100.0],
+            "primitives": [1000.0, 1000.0, 1000.0],
+            "memory_static_mb": [50.0, 50.0, 50.0],
+            "vram_mb": [80.0, 80.0, 80.0],
+            "nodes": [10.0, 10.0, 10.0]
+        },
+        "leaks": {
+            "orphan_nodes_start": 0,
+            "orphan_nodes_end": 0,
+            "orphan_nodes_after_teardown": 0
+        },
+        "logs": { "errors": [], "warnings": [] }
+    });
+    let rep_short = build_profile_report(
+        ProfileMode::Isolated,
+        &raw_short,
+        None,
+        500,
+        &gates,
+        None,
+    );
+    let m_short = rep_short.metrics.as_ref().unwrap();
+    assert!(m_short.process_ms.is_none());
+    assert!(m_short.physics_ms.is_none());
+    assert_eq!(
+        rep_short.diagnosis.as_ref().unwrap().bottleneck,
+        Bottleneck::InconclusiveShortRun
+    );
+
+    // Even without sample_duration_ms, constant stale process_ms > 1.5x frame_ms.max is dropped.
+    let mut raw_stale = raw_short.clone();
+    raw_stale["environment"].as_object_mut().unwrap().remove("sample_duration_ms");
+    let rep_stale = build_profile_report(
+        ProfileMode::Isolated,
+        &raw_stale,
+        None,
+        500,
+        &gates,
+        None,
+    );
+    assert!(rep_stale.metrics.as_ref().unwrap().process_ms.is_none());
+    assert_eq!(
+        rep_stale.diagnosis.as_ref().unwrap().bottleneck,
+        Bottleneck::InconclusiveShortRun
+    );
 }
 
 #[test]

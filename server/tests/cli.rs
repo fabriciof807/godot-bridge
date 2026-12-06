@@ -221,6 +221,16 @@ fn install_addon_creates_files_enables_plugin_and_is_idempotent() {
     assert_eq!(forced.updated, 1);
     assert_ne!(fs::read_to_string(&cfg_path).unwrap(), "modified");
 
+    // Pre-existing .uid files in the target project must never be overwritten, even with --force
+    let probe_uid = dir.join("addons/godot_bridge/runtime/runtime_probe.gd.uid");
+    fs::write(&probe_uid, "uid://custom_project_uid\n").unwrap();
+    let forced_uid = install_addon(&dir, true).expect("forced install preserves uid");
+    assert_eq!(forced_uid.updated, 0);
+    assert_eq!(
+        fs::read_to_string(&probe_uid).unwrap(),
+        "uid://custom_project_uid\n"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
 

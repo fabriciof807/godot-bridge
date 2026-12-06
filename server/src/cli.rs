@@ -718,6 +718,9 @@ fn copy_embedded_dir(
             .file_name()
             .ok_or_else(|| format!("Invalid embedded file path: {:?}", file.path()))?;
         let target = dest.join(file_name);
+        if target.extension().is_some_and(|e| e == "uid") {
+            continue;
+        }
 
         if target.exists() {
             let existing = fs::read(&target)

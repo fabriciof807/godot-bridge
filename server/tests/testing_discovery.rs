@@ -254,3 +254,24 @@ fn explicit_missing_path_errs() {
     let paths = vec!["nope.gd".to_string()];
     assert!(classify_explicit_paths(&paths, t.path(), t.path()).is_err());
 }
+
+#[test]
+fn detects_unsupported_frameworks() {
+    for (src, fw) in [
+        ("extends GutTest\nfunc test_a():\n\tassert_eq(1, 2)\n", "GUT"),
+        ("extends \"res://addons/gut/test.gd\"\nfunc test_a():\n\tpass\n", "GUT"),
+        ("extends GdUnitTestSuite\nfunc test_a():\n\tpass\n", "GdUnit4"),
+        ("extends 'res://addons/gdUnit4/src/GdUnitTestSuite.gd'\nfunc test_a():\n\tpass\n", "GdUnit4"),
+    ] {
+        assert_eq!(detect_unsupported_framework(src), Some(fw), "{src}");
+        assert_eq!(
+            classify_script(src),
+            ScriptClass::UnsupportedFramework(fw),
+            "{src}"
+        );
+    }
+    assert_eq!(
+        detect_unsupported_framework("extends Node\nfunc test_a():\n\tpass\n"),
+        None
+    );
+}

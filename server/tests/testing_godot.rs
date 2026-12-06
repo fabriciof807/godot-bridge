@@ -84,6 +84,12 @@ fn file_error_becomes_compile_error() {
     assert_eq!(r.failures[0].file.as_deref(), Some("game/bad.gd"));
     assert_eq!(r.failures[0].line, Some(3));
     assert_eq!(r.status, SuiteStatus::Failed);
+
+    let nd_infra = "{\"ev\":\"suite_start\",\"discovered\":0,\"matched\":0}\n{\"ev\":\"file_error\",\"file\":\"res://gut_test.gd\",\"kind\":\"infra\",\"message\":\"Unsupported test framework (GUT)\"}\n{\"ev\":\"suite_end\"}\n";
+    let r2 = interpret(nd_infra, &ProcOutcome::default());
+    assert_eq!(r2.failures.len(), 1);
+    assert_eq!(r2.failures[0].kind, FailureKind::Infra);
+    assert_eq!(r2.status, SuiteStatus::Failed);
 }
 
 #[test]

@@ -64,7 +64,10 @@ pub async fn probe_editor(
 
 enum Plan {
     Dotnet(Vec<PathBuf>),
-    Gd(Vec<String>),
+    Gd {
+        files: Vec<String>,
+        unsupported: Vec<(String, &'static str)>,
+    },
 }
 
 struct TmpDir(PathBuf);
@@ -441,30 +444,35 @@ fn plan_suites(
         if wants(Suite::Dotnet) && !dotnet_paths.is_empty() {
             plans.insert(Suite::Dotnet, Plan::Dotnet(dotnet_paths));
         }
-        let mut by: BTreeMap<Suite, Vec<String>> = BTreeMap::new();
+        type GdBuckets = BTreeMap<Suite, (Vec<String>, Vec<(String, &'static str)>)>;
+        let mut by: GdBuckets = BTreeMap::new();
         for f in gd {
+            let abs = f
+                .strip_prefix("res://")
+                .map(|r| project_dir.unwrap_or(ws).join(r));
+            let src = abs
+                .and_then(|a| std::fs::read(a).ok())
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            let fw = discovery::detect_unsupported_framework(&src);
             let target = match p.suite {
                 SuiteSel::One(Suite::Dotnet) => continue,
                 SuiteSel::One(s) => s,
-                SuiteSel::All => {
-                    let abs = f
-                        .strip_prefix("res://")
-                        .map(|r| project_dir.unwrap_or(ws).join(r));
-                    let src = abs
-                        .and_then(|a| std::fs::read(a).ok())
-                        .map(|b| String::from_utf8_lossy(&b).into_owned())
-                        .unwrap_or_default();
-                    match discovery::classify_script(&src) {
-                        ScriptClass::Gdscript => Suite::Gdscript,
-                        ScriptClass::Scene => Suite::Scene,
-                        ScriptClass::Ignored => continue,
-                    }
-                }
+                SuiteSel::All => match discovery::classify_script(&src) {
+                    ScriptClass::Gdscript => Suite::Gdscript,
+                    ScriptClass::Scene | ScriptClass::UnsupportedFramework(_) => Suite::Scene,
+                    ScriptClass::Ignored => continue,
+                },
             };
-            by.entry(target).or_default().push(f);
+            let entry = by.entry(target).or_default();
+            if let Some(fw) = fw {
+                entry.1.push((f, fw));
+            } else {
+                entry.0.push(f);
+            }
         }
-        for (s, files) in by {
-            plans.insert(s, Plan::Gd(files));
+        for (s, (files, unsupported)) in by {
+            plans.insert(s, Plan::Gd { files, unsupported });
         }
         return Ok(plans);
     }
@@ -489,9 +497,23 @@ fn plan_suites(
                     _ => t.scene.as_ref()?.dirs.clone(),
                 })
                 .map(|v| v.into_iter().map(PathBuf::from).collect());
-            let files = discovery::discover_gd_tests(pd, dirs.as_deref(), suite)?;
-            if !files.is_empty() {
-                plans.insert(suite, Plan::Gd(files));
+            let all_files = discovery::discover_gd_tests(pd, dirs.as_deref(), suite)?;
+            let mut files = Vec::new();
+            let mut unsupported = Vec::new();
+            for f in all_files {
+                let src = f
+                    .strip_prefix("res://")
+                    .and_then(|r| std::fs::read(pd.join(r)).ok())
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default();
+                if let Some(fw) = discovery::detect_unsupported_framework(&src) {
+                    unsupported.push((f, fw));
+                } else {
+                    files.push(f);
+                }
+            }
+            if !files.is_empty() || !unsupported.is_empty() {
+                plans.insert(suite, Plan::Gd { files, unsupported });
             }
         }
     }
@@ -557,10 +579,39 @@ pub async fn run_tests(
         }
         let r = match (plan, project_dir.as_deref()) {
             (Plan::Dotnet(projects), _) => run_dotnet(projects, p, cfg, env, &ws, &tmp.0).await,
-            (Plan::Gd(files), Some(pd)) => {
-                run_gd(suite, files, p, cfg, &gates, env, &ws, pd, editor, &tmp.0).await
+            (Plan::Gd { files, unsupported }, Some(pd)) => {
+                let infra_failures: Vec<Failure> = unsupported
+                    .iter()
+                    .map(|(file, fw)| {
+                        let rel = workspace_relative(file, &ws, pd);
+                        Failure {
+                            suite,
+                            kind: FailureKind::Infra,
+                            test: None,
+                            message: format!(
+                                "Unsupported test framework ({fw}) in {rel}: godot_run_tests only executes native Assert-based tests. Run {fw} with its own runner (e.g. gut_cmdln.gd) or exclude its directories in godot-bridge.json."
+                            ),
+                            file: Some(rel.clone()),
+                            line: None,
+                            engine_errors: vec![],
+                            logs: vec![],
+                            stack: vec![],
+                            sort_key: (rel, 0),
+                        }
+                    })
+                    .collect();
+                if files.is_empty() {
+                    empty(suite, SuiteStatus::Failed, infra_failures)
+                } else {
+                    let mut r = run_gd(suite, files, p, cfg, &gates, env, &ws, pd, editor, &tmp.0).await;
+                    if !infra_failures.is_empty() {
+                        r.status = SuiteStatus::Failed;
+                        r.failures.extend(infra_failures);
+                    }
+                    r
+                }
             }
-            (Plan::Gd(_), None) => unreachable!("gd plans require a project dir"),
+            (Plan::Gd { .. }, None) => unreachable!("gd plans require a project dir"),
         };
         if p.fail_fast && is_failed(&r) {
             stop = true;

@@ -95,6 +95,64 @@ async fn main() {
                 }
             }
         }
+        Command::Check { params } => {
+            let env = godot_bridge_mcp::testing::Env::from_process();
+            let mut ws = WsClient::with_timeout(resolve_bridge_url(), resolve_timeout());
+            let editor = match godot_bridge_mcp::testing::run::fetch_editor_info(&mut ws).await {
+                Ok(e) => e,
+                Err(err) => {
+                    eprintln!("Error: {err}");
+                    std::process::exit(2);
+                }
+            };
+            match godot_bridge_mcp::checking::run_check(&params, &env, editor.as_ref()).await {
+                Ok(report) => {
+                    let text = serde_json::to_string(&report)
+                        .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":"{e}"}}"#));
+                    println!("{text}");
+                    let _ = std::io::stdout().flush();
+                    if !report.ok {
+                        std::process::exit(1);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Error: {err}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        Command::Profile { params } => {
+            let env = godot_bridge_mcp::testing::Env::from_process();
+            let mut ws = WsClient::with_timeout(resolve_bridge_url(), resolve_timeout());
+            let res = if params.mode == Some(godot_bridge_mcp::profiling::ProfileMode::Live) {
+                godot_bridge_mcp::profiling::run_profile(&params, &env, None, Some(&mut ws)).await
+            } else {
+                let editor = match godot_bridge_mcp::testing::run::fetch_editor_info(&mut ws).await
+                {
+                    Ok(e) => e,
+                    Err(err) => {
+                        eprintln!("Error: {err}");
+                        std::process::exit(2);
+                    }
+                };
+                godot_bridge_mcp::profiling::run_profile(&params, &env, editor.as_ref(), None).await
+            };
+            match res {
+                Ok(report) => {
+                    let text = serde_json::to_string(&report)
+                        .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":"{e}"}}"#));
+                    println!("{text}");
+                    let _ = std::io::stdout().flush();
+                    if !report.ok {
+                        std::process::exit(1);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Error: {err}");
+                    std::process::exit(2);
+                }
+            }
+        }
         other => {
             if let Err(err) = run_cli(other) {
                 eprintln!("Error: {err}");

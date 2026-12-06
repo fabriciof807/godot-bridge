@@ -10,6 +10,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
 const TAIL_LINES: usize = 200;
+const MAX_DIAGNOSTIC_LINES: usize = 2000;
 /// How long to keep draining pipes after the direct child exited (background grandchildren may hold them).
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 
@@ -113,15 +114,60 @@ fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
     })
 }
 
-async fn drain(mut rx: mpsc::UnboundedReceiver<String>) -> Vec<String> {
+/// Returns true if a stdout/stderr line is a diagnostic line (error, warning, exception, or leak)
+/// that must be preserved for the post-run log/leak gate even if more than `TAIL_LINES` follow it.
+pub fn is_diagnostic_line(line: &str) -> bool {
+    let t = line.trim_start();
+    if t.starts_with("ERROR:")
+        || t.starts_with("USER ERROR:")
+        || t.starts_with("SCRIPT ERROR:")
+        || t.starts_with("SHADER ERROR:")
+        || t.starts_with("WARNING:")
+        || t.starts_with("USER WARNING:")
+        || t.starts_with("Unhandled exception")
+        || t.starts_with("Unhandled Exception")
+    {
+        return true;
+    }
+    if (t.starts_with("E ") || t.starts_with("W "))
+        && t[2..]
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .is_some_and(|(stamp, _)| {
+                stamp.contains(':') && stamp.chars().all(|c| c.is_ascii_digit() || c == ':')
+            })
+    {
+        return true;
+    }
+    if t.contains("ObjectDB instances leaked")
+        || t.contains("RID allocations")
+        || t.contains("Orphan StringName")
+        || t.contains("leaked at exit")
+        || t.contains("Leaked instance:")
+        || (t.contains("Exception:") && (t.contains("System.") || t.contains("Godot.")))
+    {
+        return true;
+    }
+    false
+}
+
+async fn drain(mut rx: mpsc::UnboundedReceiver<String>) -> (Vec<String>, Vec<String>) {
     let mut tail: VecDeque<String> = VecDeque::with_capacity(TAIL_LINES);
+    let mut diag: Vec<String> = Vec::new();
+    let mut prev_was_diag = false;
     while let Some(line) = rx.recv().await {
+        let is_diag = is_diagnostic_line(&line);
+        let is_ctx = prev_was_diag && line.starts_with("   at: ");
+        if (is_diag || is_ctx) && diag.len() < MAX_DIAGNOSTIC_LINES {
+            diag.push(line.clone());
+        }
+        prev_was_diag = is_diag;
         if tail.len() == TAIL_LINES {
             tail.pop_front();
         }
         tail.push_back(line);
     }
-    tail.into()
+    (tail.into(), diag)
 }
 
 fn guard_for(child: &Child) -> std::io::Result<TreeGuard> {
@@ -221,11 +267,12 @@ pub async fn run_with_timeout(
         }
     }
     guard.armed = false;
-    let output_tail = collector.await.unwrap_or_default();
+    let (output_tail, diagnostic_lines) = collector.await.unwrap_or_default();
     Ok(ProcOutcome {
         exit_code,
         timed_out,
         output_tail,
+        diagnostic_lines,
         duration_ms: start.elapsed().as_millis() as u64,
     })
 }

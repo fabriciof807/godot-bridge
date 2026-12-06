@@ -38,6 +38,8 @@ pub struct ProcOutcome {
     pub exit_code: Option<i32>,
     pub timed_out: bool,
     pub output_tail: Vec<String>,
+    /// Diagnostic lines (errors, warnings, exceptions, shutdown leaks) captured across the full stream.
+    pub diagnostic_lines: Vec<String>,
     pub duration_ms: u64,
 }
 
@@ -65,10 +67,11 @@ pub struct RunParams {
     pub include_logs: bool,
     pub render: Option<bool>,
     pub build: Option<BuildMode>,
+    pub strict_warnings: Option<bool>,
     pub project: Option<PathBuf>,
 }
 
-const KNOWN_KEYS: [&str; 9] = [
+const KNOWN_KEYS: [&str; 10] = [
     "suite",
     "filter",
     "paths",
@@ -77,6 +80,7 @@ const KNOWN_KEYS: [&str; 9] = [
     "include_logs",
     "render",
     "build",
+    "strict_warnings",
     "project",
 ];
 
@@ -154,6 +158,7 @@ impl RunParams {
             include_logs: opt_bool(obj, "include_logs")?.unwrap_or(false),
             render: opt_bool(obj, "render")?,
             build,
+            strict_warnings: opt_bool(obj, "strict_warnings")?,
             project: opt_str(obj, "project")?.map(PathBuf::from),
         })
     }

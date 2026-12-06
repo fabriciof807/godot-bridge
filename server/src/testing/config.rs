@@ -2,6 +2,7 @@
 
 use super::report::Suite;
 use super::{BuildMode, EditorInfo, Env};
+use regex::Regex;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -69,12 +70,74 @@ pub struct TestsCfg {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct GatesCfg {
+    pub ignore_error_patterns: Option<Vec<String>>,
+    pub strict_warnings: Option<bool>,
+    pub critical_warning_patterns: Option<Vec<String>>,
+    pub check_orphans: Option<bool>,
+    pub check_shutdown_leaks: Option<bool>,
+}
+
+/// Compiled runtime gate settings shared by test runs (and future profiling).
+#[derive(Debug, Clone)]
+pub struct CompiledGates {
+    pub ignore_error_patterns: Vec<Regex>,
+    pub strict_warnings: bool,
+    pub critical_warning_patterns: Vec<Regex>,
+    pub check_orphans: bool,
+    pub check_shutdown_leaks: bool,
+}
+
+impl Default for CompiledGates {
+    fn default() -> Self {
+        Self {
+            ignore_error_patterns: Vec::new(),
+            strict_warnings: false,
+            critical_warning_patterns: Vec::new(),
+            check_orphans: true,
+            check_shutdown_leaks: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileBudgetsCfg {
+    pub frame_ms_p95: Option<f64>,
+    pub frame_ms_p99: Option<f64>,
+    pub process_ms_p95: Option<f64>,
+    pub physics_ms_p95: Option<f64>,
+    pub draw_calls_p95: Option<f64>,
+    pub memory_static_delta_mb: Option<f64>,
+    pub vram_max_mb: Option<f64>,
+    pub max_orphan_nodes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileCfg {
+    pub scene: Option<String>,
+    pub render: Option<bool>,
+    pub render_command_prefix: Option<Vec<String>>,
+    pub godot_args: Option<Vec<String>>,
+    pub unbounded: Option<bool>,
+    pub seed: Option<u64>,
+    pub warmup_frames: Option<u32>,
+    pub sample_frames: Option<u32>,
+    pub timeout_ms: Option<u64>,
+    pub budgets: Option<ProfileBudgetsCfg>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub godot_project_dir: Option<String>,
     pub godot_executable: Option<String>,
     pub timeout_ms: Option<u64>,
     pub build: Option<BuildCfg>,
     pub dotnet_runner: Option<DotnetRunner>,
+    pub gates: Option<GatesCfg>,
+    pub profile: Option<ProfileCfg>,
     pub tests: Option<TestsCfg>,
 }
 
@@ -103,9 +166,33 @@ pub fn load(ws: &Path) -> Result<Option<Config>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
-    serde_json::from_str::<Config>(&text)
-        .map(Some)
-        .map_err(|e| format!("invalid {CONFIG_FILE}: {e}"))
+    let cfg =
+        serde_json::from_str::<Config>(&text).map_err(|e| format!("invalid {CONFIG_FILE}: {e}"))?;
+    validate_gates(&cfg)?;
+    Ok(Some(cfg))
+}
+
+fn compile_regex_list(field: &str, patterns: &[String]) -> Result<Vec<Regex>, String> {
+    let mut out = Vec::with_capacity(patterns.len());
+    for p in patterns {
+        let re = Regex::new(p)
+            .map_err(|e| format!("invalid {CONFIG_FILE}: invalid regex in `{field}` ('{p}'): {e}"))?;
+        out.push(re);
+    }
+    Ok(out)
+}
+
+fn validate_gates(cfg: &Config) -> Result<(), String> {
+    let Some(g) = cfg.gates.as_ref() else {
+        return Ok(());
+    };
+    if let Some(p) = g.ignore_error_patterns.as_deref() {
+        compile_regex_list("gates.ignore_error_patterns", p)?;
+    }
+    if let Some(p) = g.critical_warning_patterns.as_deref() {
+        compile_regex_list("gates.critical_warning_patterns", p)?;
+    }
+    Ok(())
 }
 
 fn skip_dir(name: &str) -> bool {
@@ -213,4 +300,47 @@ pub fn effective_render(call: Option<bool>, cfg: Option<&Config>) -> bool {
 pub fn effective_build(call: Option<BuildMode>, cfg: Option<&Config>) -> BuildMode {
     call.or_else(|| cfg.and_then(|c| c.build).map(BuildMode::from))
         .unwrap_or(BuildMode::Auto)
+}
+
+/// `strict_warnings`: call -> `gates.strict_warnings` -> `false`.
+pub fn effective_strict_warnings(call: Option<bool>, cfg: Option<&Config>) -> bool {
+    call.or_else(|| cfg.and_then(|c| c.gates.as_ref()).and_then(|g| g.strict_warnings))
+        .unwrap_or(false)
+}
+
+/// `check_orphans`: `gates.check_orphans` -> `true`.
+pub fn effective_check_orphans(cfg: Option<&Config>) -> bool {
+    cfg.and_then(|c| c.gates.as_ref())
+        .and_then(|g| g.check_orphans)
+        .unwrap_or(true)
+}
+
+/// `check_shutdown_leaks`: `gates.check_shutdown_leaks` -> `true`.
+pub fn effective_check_shutdown_leaks(cfg: Option<&Config>) -> bool {
+    cfg.and_then(|c| c.gates.as_ref())
+        .and_then(|g| g.check_shutdown_leaks)
+        .unwrap_or(true)
+}
+
+/// Compiles effective gate settings from call override + config.
+pub fn compile_gates(
+    call_strict_warnings: Option<bool>,
+    cfg: Option<&Config>,
+) -> Result<CompiledGates, String> {
+    let g = cfg.and_then(|c| c.gates.as_ref());
+    let ignore_error_patterns = match g.and_then(|g| g.ignore_error_patterns.as_deref()) {
+        Some(p) => compile_regex_list("gates.ignore_error_patterns", p)?,
+        None => Vec::new(),
+    };
+    let critical_warning_patterns = match g.and_then(|g| g.critical_warning_patterns.as_deref()) {
+        Some(p) => compile_regex_list("gates.critical_warning_patterns", p)?,
+        None => Vec::new(),
+    };
+    Ok(CompiledGates {
+        ignore_error_patterns,
+        strict_warnings: effective_strict_warnings(call_strict_warnings, cfg),
+        critical_warning_patterns,
+        check_orphans: effective_check_orphans(cfg),
+        check_shutdown_leaks: effective_check_shutdown_leaks(cfg),
+    })
 }

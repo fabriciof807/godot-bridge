@@ -142,7 +142,7 @@ async fn initialize_and_tools_list_work_when_godot_closed() {
 
     let list_json: Value = serde_json::from_str(&list_resp).unwrap();
     let tools = list_json["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 14);
 
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
@@ -160,6 +160,8 @@ async fn initialize_and_tools_list_work_when_godot_closed() {
             "runtime_eval",
             "runtime_logs",
             "godot_run_tests",
+            "godot_check",
+            "godot_profile",
         ]
     );
     let rt = tools

@@ -1,6 +1,6 @@
 //! Orchestrates `godot_run_tests`: config, discovery, prerequisites, child processes and report.
 
-use super::config::{self, Config};
+use super::config::{self, CompiledGates, Config};
 use super::discovery::{self, ScriptClass};
 use super::dotnet::{self, Runner};
 use super::godot::{self, Mode};
@@ -281,6 +281,7 @@ async fn run_gd(
     files: &[String],
     p: &RunParams,
     cfg: Option<&Config>,
+    gates: &CompiledGates,
     env: &Env,
     ws: &Path,
     project_dir: &Path,
@@ -383,6 +384,7 @@ async fn run_gd(
         p.filter.as_deref(),
         p.fail_fast,
         p.include_logs,
+        gates.check_orphans,
     );
     let written = std::fs::create_dir_all(&dir)
         .and_then(|_| std::fs::write(&manifest_path, manifest.to_string()));
@@ -417,7 +419,7 @@ async fn run_gd(
     let events = std::fs::read(&events_path)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
-    godot::interpret_events(&events, &outcome, suite, ws, project_dir)
+    godot::interpret_events_with_gates(&events, &outcome, suite, ws, project_dir, gates)
 }
 
 fn plan_suites(
@@ -516,6 +518,7 @@ pub async fn run_tests(
     let ws = absolute_workspace(env, p.project.as_deref());
     let cfg = config::load(&ws)?;
     let cfg = cfg.as_ref();
+    let gates = config::compile_gates(p.strict_warnings, cfg)?;
     let project_dir = if p.suite == SuiteSel::One(Suite::Dotnet) {
         None
     } else {
@@ -555,7 +558,7 @@ pub async fn run_tests(
         let r = match (plan, project_dir.as_deref()) {
             (Plan::Dotnet(projects), _) => run_dotnet(projects, p, cfg, env, &ws, &tmp.0).await,
             (Plan::Gd(files), Some(pd)) => {
-                run_gd(suite, files, p, cfg, env, &ws, pd, editor, &tmp.0).await
+                run_gd(suite, files, p, cfg, &gates, env, &ws, pd, editor, &tmp.0).await
             }
             (Plan::Gd(_), None) => unreachable!("gd plans require a project dir"),
         };

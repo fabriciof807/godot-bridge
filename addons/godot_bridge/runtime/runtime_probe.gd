@@ -5,6 +5,7 @@ const VariantCodecScript = preload("res://addons/godot_bridge/shared/variant_cod
 const UIInspectorScript = preload("res://addons/godot_bridge/runtime/ui_inspector.gd")
 const InputInjectorScript = preload("res://addons/godot_bridge/runtime/input_injector.gd")
 const LogCollectorScript = preload("res://addons/godot_bridge/runtime/log_collector.gd")
+const ProfilerSamplerScript = preload("res://addons/godot_bridge/profiling/sampler.gd")
 
 const DEFAULT_SCREENSHOT_MAX_WIDTH := 1280
 
@@ -76,6 +77,7 @@ func _register_commands() -> void:
 	_registry.register("runtime.input", _handle_input)
 	_registry.register("runtime.eval", _handle_eval)
 	_registry.register("runtime.logs", _handle_logs)
+	_registry.register("runtime.profile", _handle_profile)
 
 
 func _on_debugger_message(message: String, data: Array) -> bool:
@@ -123,6 +125,47 @@ func _handle_ui_tree(params: Dictionary, respond: Callable) -> void:
 func _handle_logs(params: Dictionary, respond: Callable) -> void:
 	var res: Dictionary = _log_collector.query(params)
 	respond.call(true, res)
+
+
+func _handle_profile(params: Dictionary, respond: Callable) -> void:
+	var tree := get_tree()
+	if tree == null:
+		respond.call(false, {
+			"code": "INTERNAL_ERROR",
+			"message": "SceneTree is not available."
+		})
+		return
+
+	var log_before: Dictionary = _log_collector.query({"limit": 1})
+	var start_log_id := int(log_before.get("next_id", 0))
+
+	var sampler: RefCounted = ProfilerSamplerScript.new()
+	var data: Dictionary = await sampler.sample(tree, params)
+
+	var log_after: Dictionary = _log_collector.query({
+		"since_id": start_log_id,
+		"levels": ["warn", "error"],
+		"limit": 200
+	})
+	var err_msgs: Array[String] = []
+	var warn_msgs: Array[String] = []
+	for entry in log_after.get("entries", []):
+		if str(entry.get("level", "")) == "error":
+			err_msgs.append(str(entry.get("msg", "")))
+		elif str(entry.get("level", "")) == "warn":
+			warn_msgs.append(str(entry.get("msg", "")))
+
+	var scene_path := ""
+	if tree.current_scene != null:
+		scene_path = tree.current_scene.scene_file_path
+
+	data["ok"] = true
+	data["scene"] = scene_path
+	data["logs"] = {
+		"errors": err_msgs,
+		"warnings": warn_msgs,
+	}
+	respond.call(true, data)
 
 
 func _handle_input(params: Dictionary, respond: Callable) -> void:

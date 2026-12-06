@@ -120,7 +120,7 @@ Running `godot-bridge-mcp` with no arguments starts the `stdio` MCP proxy (for e
 
 ---
 
-## Available MCP Tools (12)
+## Available MCP Tools (14)
 
 | Tool | Wire Command | Description |
 | :--- | :--- | :--- |
@@ -135,7 +135,9 @@ Running `godot-bridge-mcp` with no arguments starts the `stdio` MCP proxy (for e
 | `runtime_input` | `runtime.input` | Synthesizes real input steps (`click`, `move`, `drag`, `key`, `type_text`, `action`) via `Input.parse_input_event()`, resolving `node_path` targets automatically. |
 | `runtime_eval` | `runtime.eval` | Reads node properties (automatically invoking zero-argument `Callable` methods such as `is_on_floor`) or evaluates a GDScript `Expression` on a live node, with optional `assert_eq` / `assert_truthy` checks. |
 | `runtime_logs` | `runtime.logs` | Incrementally fetches runtime logs (`since_id`, `levels`, `limit`, `clear`) from a bounded ring buffer. |
-| `godot_run_tests` | *(local)* | Runs the project's tests (.NET, GDScript, scene checks) in isolated child processes and returns one compact JSON report. Does not need the editor open. See [Running project tests](#running-project-tests). |
+| `godot_run_tests` | *(local)* | Runs the project's tests (.NET, GDScript, scene checks) in isolated child processes with full stdout/stderr log, warning, orphan-node, and shutdown-leak gates. Does not need the editor open. See [Running project tests](#running-project-tests). |
+| `godot_check` | *(local)* | Runs static integrity checks locally (`.tscn`/`.tres`/`project.godot` `res://` & `uid://` references, batch GDScript parse in a single Godot process, optional C# build). Works with the editor closed. |
+| `godot_profile` | *(local / `runtime.profile`)* | Runs a controlled smoke run or `Performance`/`RenderingServer` benchmark (`mode: "isolated"` or `"live"`) and returns a compact JSON report with percentiles, bottleneck diagnosis, log/leak gates, and optional budget checks. |
 
 ---
 
@@ -298,6 +300,26 @@ Optional, in the workspace root (searched from the cwd upwards to the git root).
   "timeout_ms": 60000,
   "build": "auto",
   "dotnet_runner": "auto",
+  "gates": {
+    "ignore_error_patterns": ["ALSA lib", "PulseAudio"],
+    "strict_warnings": false,
+    "critical_warning_patterns": ["Integer division"],
+    "check_orphans": true,
+    "check_shutdown_leaks": true
+  },
+  "profile": {
+    "scene": "res://scenes/main.tscn",
+    "render": false,
+    "unbounded": true,
+    "seed": 42,
+    "warmup_frames": 60,
+    "sample_frames": 180,
+    "budgets": {
+      "frame_ms_p95": 16.6,
+      "draw_calls_p95": 500,
+      "max_orphan_nodes": 0
+    }
+  },
   "tests": {
     "dotnet":   { "projects": ["tests/Core.Tests/Core.Tests.csproj"], "timeout_ms": 180000 },
     "gdscript": { "dirs": ["game/tests/unit"] },
@@ -317,17 +339,29 @@ The Godot executable is resolved from `godot_executable`, then `GODOT_BIN`, then
 - `build` (`auto`, `always`, `never`) controls building the game's `.csproj` before `gdscript`/`scene` runs on .NET Godot projects.
 - Long suites: raise the tool-call timeout in your MCP client, since the call blocks until the suite finishes (or hits its own timeout).
 
-### CLI: `godot-bridge-mcp test`
+### CLI: `test`, `check`, and `profile`
 
-Same code and same JSON as the `godot_run_tests` tool, for terminals and CI:
+Same engines and JSON reports as `godot_run_tests`, `godot_check`, and `godot_profile`, for terminals and CI:
 
 ```bash
 godot-bridge-mcp test [--suite all|dotnet|gdscript|scene] [--filter <S>] [--path <P>]... \
                       [--timeout-ms <N>] [--fail-fast] [--include-logs] [--render] \
-                      [--build auto|always|never] [--project <DIR>]
+                      [--build auto|always|never] [--strict-warnings] [--project <DIR>]
+
+godot-bridge-mcp check [--only resources|gdscript|csharp]... [--path <P>]... \
+                       [--build auto|always|never] [--timeout-ms <N>] [--project <DIR>]
+
+godot-bridge-mcp profile [--mode isolated|live] [--scene <RES>] [--smoke-only] \
+                         [--render] [--unbounded | --bounded] [--seed <N>] \
+                         [--warmup-frames <N>] [--sample-frames <N>] \
+                         [--timeout-ms <N>] [--strict-warnings] [--project <DIR>]
 ```
 
 Exit codes: `0` when `ok`, `1` when not `ok`, `2` on usage or configuration error (message on stderr).
+
+### Agent Audit Skill (`skills/godot-audit/SKILL.md`)
+
+A ready-to-use Agent Skill is included at [`skills/godot-audit/SKILL.md`](skills/godot-audit/SKILL.md) to orchestrate `godot_check`, `godot_run_tests`, `godot_profile`, and live `runtime_*` tools in staged verification profiles (`quick`, `perf`, `full`) with anti-false-positive rules.
 
 ---
 

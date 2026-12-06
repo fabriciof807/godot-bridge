@@ -1,5 +1,7 @@
+use godot_bridge_mcp::testing::config::{compile_gates, Config};
 use godot_bridge_mcp::testing::godot::{
-    build_manifest, display_precheck, godot_argv, interpret_events, Mode,
+    build_manifest, display_precheck, godot_argv, interpret_events, interpret_events_with_gates,
+    Mode,
 };
 use godot_bridge_mcp::testing::report::{FailureKind, Suite, SuiteStatus};
 use godot_bridge_mcp::testing::{Env, ProcOutcome};
@@ -205,11 +207,13 @@ fn manifest_shape() {
         Some("foo"),
         true,
         false,
+        true,
     );
     assert_eq!(
         m,
         json!({"version":1,"suite":"scene","mode":"render","events_path":"/tmp/x/events.ndjson",
-               "files":["res://a.gd"],"filter":"foo","fail_fast":true,"include_logs":false})
+               "files":["res://a.gd"],"filter":"foo","fail_fast":true,"include_logs":false,
+               "check_orphans":true})
     );
     let m = build_manifest(
         Suite::Gdscript,
@@ -219,8 +223,147 @@ fn manifest_shape() {
         None,
         false,
         true,
+        false,
     );
     assert!(m.get("filter").is_none());
     assert_eq!(m["suite"], "gdscript");
     assert_eq!(m["mode"], "headless");
+    assert_eq!(m["check_orphans"], false);
+}
+
+fn gates_from_json(json: &str, strict_override: Option<bool>) -> godot_bridge_mcp::testing::config::CompiledGates {
+    let c: Config = serde_json::from_str(json).unwrap();
+    compile_gates(strict_override, Some(&c)).unwrap()
+}
+
+#[test]
+fn leak_kind_and_warning_gates_on_test_end() {
+    let nd = r#"{"ev":"suite_start","discovered":2,"matched":2}
+{"ev":"test_start","id":"res://t/test_a.gd::test_orphan","index":0}
+{"ev":"test_end","id":"res://t/test_a.gd::test_orphan","status":"failed","kind":"leak","message":"test leaked 2 orphan node(s) (before=0, after=2)","orphan_nodes":2}
+{"ev":"test_start","id":"res://t/test_a.gd::test_warn","index":1}
+{"ev":"test_end","id":"res://t/test_a.gd::test_warn","status":"passed","warnings":["Integer division, decimal part will be discarded."]}
+{"ev":"suite_end"}
+"#;
+    // Default gates: leak fails, warning passes
+    let r = interpret(nd, &ProcOutcome::default());
+    assert_eq!((r.passed, r.failed), (1, 1));
+    assert_eq!(r.failures.len(), 1);
+    assert_eq!(r.failures[0].kind, FailureKind::Leak);
+
+    // Critical warning pattern turns passed test into warning failure
+    let g = gates_from_json(
+        r#"{"gates":{"critical_warning_patterns":["Integer division"]}}"#,
+        None,
+    );
+    let r2 = interpret_events_with_gates(
+        nd,
+        &ProcOutcome::default(),
+        Suite::Gdscript,
+        Path::new(WS),
+        Path::new(PROJ),
+        &g,
+    );
+    assert_eq!((r2.passed, r2.failed), (0, 2));
+    assert_eq!(r2.failures[1].kind, FailureKind::Warning);
+    assert!(r2.failures[1].message.contains("Integer division"));
+}
+
+#[test]
+fn output_gate_ignores_driver_noise_but_never_script_or_user_errors_or_leaks() {
+    let nd = "{\"ev\":\"suite_start\",\"discovered\":1,\"matched\":1}\n{\"ev\":\"test_start\",\"id\":\"res://a.gd::test_ok\",\"index\":0}\n{\"ev\":\"test_end\",\"id\":\"res://a.gd::test_ok\",\"status\":\"passed\"}\n{\"ev\":\"suite_end\"}\n";
+    let g = gates_from_json(
+        r#"{"gates":{"ignore_error_patterns":["ALSA lib",".*"]}}"#,
+        None,
+    );
+    // Even with ".*" in ignore_error_patterns:
+    // - generic ERROR: matching pattern is ignored
+    // - SCRIPT ERROR:, USER ERROR:, .NET Exception, and shutdown leaks MUST still fail
+    let o_ignored = ProcOutcome {
+        exit_code: Some(0),
+        diagnostic_lines: s(&["ERROR: ALSA lib pcm_dmix.c:1032 unable to open slave"]),
+        ..Default::default()
+    };
+    let r = interpret_events_with_gates(
+        nd,
+        &o_ignored,
+        Suite::Gdscript,
+        Path::new(WS),
+        Path::new(PROJ),
+        &g,
+    );
+    assert_eq!(r.status, SuiteStatus::Passed);
+    assert!(r.failures.is_empty());
+
+    for line in [
+        "SCRIPT ERROR: Invalid get index 'foo' (on base: 'Nil').",
+        "USER ERROR: assertion exploded",
+        "Unhandled exception. System.NullReferenceException: Object reference not set",
+    ] {
+        let o = ProcOutcome {
+            exit_code: Some(0),
+            diagnostic_lines: s(&[line]),
+            ..Default::default()
+        };
+        let r = interpret_events_with_gates(
+            nd,
+            &o,
+            Suite::Gdscript,
+            Path::new(WS),
+            Path::new(PROJ),
+            &g,
+        );
+        assert_eq!(r.status, SuiteStatus::Failed, "line must fail: {line}");
+        assert_eq!(r.failures[0].kind, FailureKind::EngineError);
+    }
+
+    let o_leak = ProcOutcome {
+        exit_code: Some(0),
+        diagnostic_lines: s(&[
+            "WARNING: ObjectDB instances leaked at exit (run with --verbose for details).",
+            "ERROR: 2 RID allocations of type 'N10RendererRD' were leaked at exit.",
+        ]),
+        ..Default::default()
+    };
+    let r = interpret_events_with_gates(
+        nd,
+        &o_leak,
+        Suite::Gdscript,
+        Path::new(WS),
+        Path::new(PROJ),
+        &g,
+    );
+    assert_eq!(r.status, SuiteStatus::Failed);
+    assert_eq!(r.failures.len(), 1);
+    assert_eq!(r.failures[0].kind, FailureKind::Leak);
+    assert_eq!(r.failures[0].engine_errors.len(), 2);
+
+    // Disabling check_shutdown_leaks skips shutdown leak failure
+    let g_no_leak = gates_from_json(r#"{"gates":{"check_shutdown_leaks":false}}"#, None);
+    let r_no_leak = interpret_events_with_gates(
+        nd,
+        &o_leak,
+        Suite::Gdscript,
+        Path::new(WS),
+        Path::new(PROJ),
+        &g_no_leak,
+    );
+    assert_eq!(r_no_leak.status, SuiteStatus::Passed);
+}
+
+#[test]
+fn output_gate_deduplicates_errors_already_reported_on_test_end() {
+    let nd = r#"{"ev":"suite_start","discovered":1,"matched":1}
+{"ev":"test_start","id":"res://a.gd::test_err","index":0}
+{"ev":"test_end","id":"res://a.gd::test_err","status":"failed","kind":"engine_error","message":"boom","engine_errors":["boom"]}
+{"ev":"suite_end"}
+"#;
+    let o = ProcOutcome {
+        exit_code: Some(0),
+        diagnostic_lines: s(&["USER ERROR: boom"]),
+        ..Default::default()
+    };
+    let r = interpret(nd, &o);
+    assert_eq!(r.failures.len(), 1, "should not duplicate per-test error");
+    assert_eq!(r.failures[0].test.as_deref(), Some("game/a.gd::test_err"));
 }

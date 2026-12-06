@@ -800,6 +800,7 @@ fn parse_test_subcommand_flags() {
         "--render",
         "--build",
         "never",
+        "--strict-warnings",
         "--project",
         "/tmp/p",
     ])
@@ -816,6 +817,7 @@ fn parse_test_subcommand_flags() {
         include_logs: true,
         render: Some(true),
         build: Some(BuildMode::Never),
+        strict_warnings: Some(true),
         project: Some(PathBuf::from("/tmp/p")),
     };
     assert_eq!(params, expected);
@@ -884,4 +886,126 @@ fn test_subcommand_usage_error_exits_2() {
     let out = run_test_bin(&dir, &["--suite", "core"]);
     assert_eq!(out.status.code(), Some(2));
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parse_check_subcommand_flags_and_exit_codes() {
+    use godot_bridge_mcp::checking::{CheckKind, CheckParams};
+    use godot_bridge_mcp::testing::BuildMode;
+
+    let cmd = parse_args([
+        "godot-bridge-mcp",
+        "check",
+        "--only",
+        "resources",
+        "--only",
+        "gdscript",
+        "--path",
+        "scenes/main.tscn",
+        "--build",
+        "never",
+        "--timeout-ms",
+        "5000",
+        "--project",
+        "/tmp/p",
+    ])
+    .unwrap();
+    let Command::Check { params } = cmd else {
+        panic!("expected Check")
+    };
+    assert_eq!(
+        params,
+        CheckParams {
+            checks: vec![CheckKind::Resources, CheckKind::Gdscript],
+            paths: vec!["scenes/main.tscn".into()],
+            build: Some(BuildMode::Never),
+            timeout_ms: Some(5000),
+            project: Some(PathBuf::from("/tmp/p")),
+        }
+    );
+    assert!(parse_args(["godot-bridge-mcp", "check", "--only", "bogus"]).is_err());
+
+    // Exit 0 on clean resources-only project
+    let dir = temp_dir("check_ok");
+    fs::write(dir.join("project.godot"), "[application]\n").unwrap();
+    let ok_out = StdCommand::new(env!("CARGO_BIN_EXE_godot-bridge-mcp"))
+        .current_dir(&dir)
+        .env("GODOT_BRIDGE_URL", "ws://127.0.0.1:1")
+        .args(["check", "--only", "resources"])
+        .output()
+        .expect("run binary");
+    assert_eq!(
+        ok_out.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&ok_out.stdout),
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+
+    // Exit 1 on broken path in project.godot
+    fs::write(
+        dir.join("project.godot"),
+        "[application]\nrun/main_scene=\"res://missing.tscn\"\n",
+    )
+    .unwrap();
+    let fail_out = StdCommand::new(env!("CARGO_BIN_EXE_godot-bridge-mcp"))
+        .current_dir(&dir)
+        .env("GODOT_BRIDGE_URL", "ws://127.0.0.1:1")
+        .args(["check", "--only", "resources"])
+        .output()
+        .expect("run binary");
+    assert_eq!(fail_out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&fail_out.stdout);
+    assert!(stdout.contains("\"kind\":\"broken_path\""), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parse_profile_subcommand_flags() {
+    use godot_bridge_mcp::profiling::{ProfileMode, ProfileParams};
+
+    let cmd = parse_args([
+        "godot-bridge-mcp",
+        "profile",
+        "--mode",
+        "live",
+        "--scene",
+        "res://scenes/bench.tscn",
+        "--smoke-only",
+        "--render",
+        "--unbounded",
+        "--seed",
+        "99",
+        "--warmup-frames",
+        "15",
+        "--sample-frames",
+        "90",
+        "--timeout-ms",
+        "15000",
+        "--strict-warnings",
+        "--project",
+        "/tmp/p",
+    ])
+    .unwrap();
+    let Command::Profile { params } = cmd else {
+        panic!("expected Profile")
+    };
+    assert_eq!(
+        params,
+        ProfileParams {
+            mode: Some(ProfileMode::Live),
+            scene: Some("res://scenes/bench.tscn".into()),
+            smoke_only: true,
+            render: Some(true),
+            unbounded: Some(true),
+            seed: Some(99),
+            warmup_frames: Some(15),
+            sample_frames: Some(90),
+            timeout_ms: Some(15000),
+            strict_warnings: Some(true),
+            project: Some(PathBuf::from("/tmp/p")),
+        }
+    );
+    assert!(parse_args(["godot-bridge-mcp", "profile", "--mode", "bogus"]).is_err());
+    assert!(parse_args(["godot-bridge-mcp", "profile", "--sample-frames", "0"]).is_err());
 }

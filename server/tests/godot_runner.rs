@@ -139,3 +139,30 @@ fn runner_filter_and_fail_fast() {
     assert_eq!(e[1]["status"], "failed");
     assert_eq!(evs.last().unwrap()["ev"], "suite_end");
 }
+
+#[test]
+#[ignore]
+fn runner_detects_orphan_leak_and_ignores_queue_free() {
+    let evs = run_runner(
+        "orphan_on",
+        json!({
+            "files": ["res://gb_orphan/test_orphan_gate.gd"],
+            "check_orphans": true
+        }),
+    );
+    assert_eq!(find(&evs, "test_queue_free_is_not_orphan")["status"], "passed");
+    let leak = find(&evs, "test_leaks_orphan_node");
+    assert_eq!(leak["status"], "failed");
+    assert_eq!(leak["kind"], "leak");
+    assert_eq!(leak["orphan_nodes"], 1);
+
+    let evs_off = run_runner(
+        "orphan_off",
+        json!({
+            "files": ["res://gb_orphan/test_orphan_gate.gd"],
+            "check_orphans": false
+        }),
+    );
+    assert_eq!(find(&evs_off, "test_queue_free_is_not_orphan")["status"], "passed");
+    assert_eq!(find(&evs_off, "test_leaks_orphan_node")["status"], "passed");
+}

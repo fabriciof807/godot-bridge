@@ -49,6 +49,8 @@ pub enum FailureKind {
     Exception,
     EngineError,
     CompileError,
+    Leak,
+    Warning,
     Timeout,
     Crash,
     NoTestsRun,
@@ -210,6 +212,9 @@ pub fn finalize(
             matches!(
                 f.kind,
                 FailureKind::CompileError
+                    | FailureKind::EngineError
+                    | FailureKind::Leak
+                    | FailureKind::Warning
                     | FailureKind::Infra
                     | FailureKind::Timeout
                     | FailureKind::Crash

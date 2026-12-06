@@ -60,6 +60,7 @@ func _run() -> void:
 	var filter := str(_manifest.get("filter", ""))
 	var fail_fast := bool(_manifest.get("fail_fast", false))
 	var include_logs := bool(_manifest.get("include_logs", false))
+	var check_orphans := bool(_manifest.get("check_orphans", true))
 
 	# Phase 1: load scripts and list tests (declaration order, no duplicates).
 	var file_errors: Array = []
@@ -103,10 +104,8 @@ func _run() -> void:
 			var id := "%s::%s" % [entry["file"], tname]
 			_emit({"ev": "test_start", "id": id, "index": index})
 			index += 1
-			var res := await _run_test(inst, str(tname), id, include_logs)
+			var res := await _run_test(inst, host, str(tname), id, include_logs, check_orphans)
 			_emit(res)
-			if host != null:
-				await _cleanup_children(host)
 			if fail_fast and res.get("status") == "failed":
 				stop = true
 				break
@@ -118,6 +117,10 @@ func _run() -> void:
 
 	_emit({"ev": "suite_end"})
 	_events.close()
+	Assert.capture = null
+	if _capture != null:
+		_capture.uninstall()
+		_capture = null
 
 
 func _load_script(file: String) -> Dictionary:
@@ -152,6 +155,7 @@ func _wait_after_test() -> void:
 	if _render:
 		await tree.process_frame
 		await RenderingServer.frame_post_draw
+		await tree.process_frame
 	else:
 		await tree.process_frame
 		await tree.process_frame
@@ -162,14 +166,26 @@ func _call_hook(inst: Object, hook: String) -> void:
 		await inst.callv(hook, [])
 
 
-func _run_test(inst: Object, tname: String, id: String, include_logs: bool) -> Dictionary:
+func _run_test(
+	inst: Object,
+	host: Node,
+	tname: String,
+	id: String,
+	include_logs: bool,
+	check_orphans: bool
+) -> Dictionary:
 	Assert.reset()
+	var orphans_before := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
 	_capture.begin()
 	await _call_hook(inst, "before_each")
 	await inst.callv(tname, [])
 	await _call_hook(inst, "after_each")
+	if host != null:
+		_queue_free_children(host)
 	await _wait_after_test()
 	var captured: Dictionary = _capture.end()
+	var orphans_after := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
+	var orphan_delta := orphans_after - orphans_before
 
 	var ev := {"ev": "test_end", "id": id, "status": "passed"}
 	var errors: Array = captured["errors"]
@@ -194,6 +210,14 @@ func _run_test(inst: Object, tname: String, id: String, include_logs: bool) -> D
 				ev["line"] = e["line"]
 		if str(e["stack"]) != "":
 			ev["stack"] = e["stack"]
+	elif check_orphans and orphan_delta > 0:
+		ev["status"] = "failed"
+		ev["kind"] = "leak"
+		ev["message"] = "test leaked %d orphan node(s) (before=%d, after=%d)" % [
+			orphan_delta, orphans_before, orphans_after
+		]
+	if orphan_delta > 0:
+		ev["orphan_nodes"] = orphan_delta
 	if not errors.is_empty():
 		ev["engine_errors"] = errors.map(func(x): return str(x["message"]))
 	if not warnings.is_empty():
@@ -203,7 +227,6 @@ func _run_test(inst: Object, tname: String, id: String, include_logs: bool) -> D
 	return ev
 
 
-func _cleanup_children(host: Node) -> void:
+func _queue_free_children(host: Node) -> void:
 	for c in host.get_children():
 		c.queue_free()
-	await get_tree().process_frame

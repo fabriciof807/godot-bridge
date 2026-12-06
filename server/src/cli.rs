@@ -1,3 +1,5 @@
+use crate::checking::CheckParams;
+use crate::profiling::ProfileParams;
 use crate::testing::RunParams;
 use crate::ws_client::{resolve_bridge_url, ClientIdentity, WsClient};
 use include_dir::{include_dir, Dir};
@@ -46,6 +48,12 @@ pub enum Command {
     },
     Test {
         params: RunParams,
+    },
+    Check {
+        params: CheckParams,
+    },
+    Profile {
+        params: ProfileParams,
     },
 }
 
@@ -183,11 +191,26 @@ USAGE:
     godot-bridge-mcp doctor [--url <WS_URL>] [--json]
     godot-bridge-mcp test [--suite all|dotnet|gdscript|scene] [--filter <S>] [--path <P>]...
                           [--timeout-ms <N>] [--fail-fast] [--include-logs] [--render]
-                          [--build auto|always|never] [--project <DIR>]
+                          [--build auto|always|never] [--strict-warnings] [--project <DIR>]
+    godot-bridge-mcp check [--only resources|gdscript|csharp]... [--path <P>]...
+                           [--build auto|always|never] [--timeout-ms <N>] [--project <DIR>]
+    godot-bridge-mcp profile [--mode isolated|live] [--scene <RES>] [--smoke-only]
+                             [--render] [--unbounded | --bounded] [--seed <N>]
+                             [--warmup-frames <N>] [--sample-frames <N>]
+                             [--timeout-ms <N>] [--strict-warnings] [--project <DIR>]
     godot-bridge-mcp --help | -h
     godot-bridge-mcp --version | -V
 
 SUBCOMMANDS:
+    profile [flags]
+        Runs a controlled smoke run or Performance/RenderingServer benchmark and prints
+        the same JSON as the godot_profile tool. Exit code: 0 ok, 1 failed, 2 usage/config.
+
+    check [flags]
+        Runs static integrity checks (.tscn/.tres/project.godot paths & UIDs, batch
+        GDScript parse in a single Godot process, optional C# build) and prints the
+        same JSON as the godot_check tool. Exit code: 0 ok, 1 issues, 2 usage/config.
+
     test [flags]
         Runs the project's test suites and prints the same JSON as the godot_run_tests
         tool. Exit code: 0 when ok, 1 when not ok, 2 on usage or configuration error.
@@ -254,6 +277,8 @@ where
         "agents" => parse_agents(&rest[1..]),
         "doctor" => parse_doctor(&rest[1..]),
         "test" => parse_test(&rest[1..]),
+        "check" => parse_check(&rest[1..]),
+        "profile" => parse_profile(&rest[1..]),
         unknown => Err(format!(
             "Unknown argument '{unknown}'. Run 'godot-bridge-mcp --help' for usage."
         )),
@@ -494,6 +519,9 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
             "--build" => {
                 obj.insert("build".into(), json!(value(&mut i, flag)?));
             }
+            "--strict-warnings" => {
+                obj.insert("strict_warnings".into(), json!(true));
+            }
             "--project" => {
                 obj.insert("project".into(), json!(value(&mut i, flag)?));
             }
@@ -511,6 +539,135 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
     }
     let params = RunParams::from_json(&Value::Object(obj))?;
     Ok(Command::Test { params })
+}
+
+fn parse_check(args: &[String]) -> Result<Command, String> {
+    let mut obj = Map::new();
+    let mut checks: Vec<Value> = Vec::new();
+    let mut paths: Vec<Value> = Vec::new();
+    let mut i = 0;
+    let value = |i: &mut usize, flag: &str| -> Result<String, String> {
+        *i += 1;
+        args.get(*i)
+            .cloned()
+            .ok_or_else(|| format!("Missing value after {flag}."))
+    };
+
+    while i < args.len() {
+        let flag = args[i].as_str();
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--only" => checks.push(json!(value(&mut i, flag)?)),
+            "--path" => paths.push(json!(value(&mut i, flag)?)),
+            "--build" => {
+                obj.insert("build".into(), json!(value(&mut i, flag)?));
+            }
+            "--timeout-ms" => {
+                let raw = value(&mut i, flag)?;
+                let n: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("Invalid --timeout-ms '{raw}': expected an integer."))?;
+                obj.insert("timeout_ms".into(), json!(n));
+            }
+            "--project" => {
+                obj.insert("project".into(), json!(value(&mut i, flag)?));
+            }
+            f if f.starts_with('-') => return Err(format!("Unknown flag '{f}' for check.")),
+            arg => {
+                return Err(format!(
+                    "Unexpected positional argument '{arg}' for check. Use --path <P>."
+                ));
+            }
+        }
+        i += 1;
+    }
+    if !checks.is_empty() {
+        obj.insert("checks".into(), Value::Array(checks));
+    }
+    if !paths.is_empty() {
+        obj.insert("paths".into(), Value::Array(paths));
+    }
+    let params = CheckParams::from_json(&Value::Object(obj))?;
+    Ok(Command::Check { params })
+}
+
+fn parse_profile(args: &[String]) -> Result<Command, String> {
+    let mut obj = Map::new();
+    let mut i = 0;
+    let value = |i: &mut usize, flag: &str| -> Result<String, String> {
+        *i += 1;
+        args.get(*i)
+            .cloned()
+            .ok_or_else(|| format!("Missing value after {flag}."))
+    };
+
+    while i < args.len() {
+        let flag = args[i].as_str();
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--mode" => {
+                obj.insert("mode".into(), json!(value(&mut i, flag)?));
+            }
+            "--scene" => {
+                obj.insert("scene".into(), json!(value(&mut i, flag)?));
+            }
+            "--smoke-only" => {
+                obj.insert("smoke_only".into(), json!(true));
+            }
+            "--render" => {
+                obj.insert("render".into(), json!(true));
+            }
+            "--unbounded" => {
+                obj.insert("unbounded".into(), json!(true));
+            }
+            "--bounded" => {
+                obj.insert("unbounded".into(), json!(false));
+            }
+            "--seed" => {
+                let raw = value(&mut i, flag)?;
+                let n: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("Invalid --seed '{raw}': expected an integer."))?;
+                obj.insert("seed".into(), json!(n));
+            }
+            "--warmup-frames" => {
+                let raw = value(&mut i, flag)?;
+                let n: u32 = raw
+                    .parse()
+                    .map_err(|_| format!("Invalid --warmup-frames '{raw}': expected an integer."))?;
+                obj.insert("warmup_frames".into(), json!(n));
+            }
+            "--sample-frames" => {
+                let raw = value(&mut i, flag)?;
+                let n: u32 = raw
+                    .parse()
+                    .map_err(|_| format!("Invalid --sample-frames '{raw}': expected an integer."))?;
+                obj.insert("sample_frames".into(), json!(n));
+            }
+            "--timeout-ms" => {
+                let raw = value(&mut i, flag)?;
+                let n: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("Invalid --timeout-ms '{raw}': expected an integer."))?;
+                obj.insert("timeout_ms".into(), json!(n));
+            }
+            "--strict-warnings" => {
+                obj.insert("strict_warnings".into(), json!(true));
+            }
+            "--project" => {
+                obj.insert("project".into(), json!(value(&mut i, flag)?));
+            }
+            f if f.starts_with('-') => return Err(format!("Unknown flag '{f}' for profile.")),
+            arg => {
+                return Err(format!(
+                    "Unexpected positional argument '{arg}' for profile. Use --scene <RES>."
+                ));
+            }
+        }
+        i += 1;
+    }
+    let params = ProfileParams::from_json(&Value::Object(obj))?;
+    Ok(Command::Profile { params })
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1517,6 +1674,8 @@ pub fn run_cli(cmd: Command) -> Result<(), String> {
         }
         Command::Doctor { .. } => unreachable!("Doctor is handled asynchronously in main"),
         Command::Test { .. } => unreachable!("Test is handled asynchronously in main"),
+        Command::Check { .. } => unreachable!("Check is handled asynchronously in main"),
+        Command::Profile { .. } => unreachable!("Profile is handled asynchronously in main"),
         Command::Serve => unreachable!("Serve is handled in main"),
     }
 }

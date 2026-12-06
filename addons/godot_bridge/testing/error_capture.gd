@@ -70,6 +70,15 @@ func _log_error(
 	return true
 
 
+func uninstall() -> void:
+	if _logger != null:
+		if OS.has_method(&"remove_logger"):
+			OS.call(&"remove_logger", _logger)
+		_logger.set("_collector", null)
+		_logger = null
+	available = false
+
+
 func push(level: String, message: String, file: String, line: int, stack: String) -> void:
 	_mutex.lock()
 	if _active:

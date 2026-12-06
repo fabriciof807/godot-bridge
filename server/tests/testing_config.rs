@@ -190,3 +190,98 @@ fn render_and_build_precedence() {
     assert_eq!(effective_build(None, Some(&c)), BuildMode::Always);
     assert_eq!(effective_build(None, None), BuildMode::Auto);
 }
+
+#[test]
+fn gates_config_parsing_defaults_and_invalid_regex() {
+    let d = tempfile::tempdir().unwrap();
+    fs::write(
+        d.path().join("godot-bridge.json"),
+        r#"{
+            "gates": {
+                "ignore_error_patterns": ["ALSA lib", "X11:.*DRI3"],
+                "strict_warnings": true,
+                "critical_warning_patterns": ["Integer division"],
+                "check_orphans": false,
+                "check_shutdown_leaks": false
+            }
+        }"#,
+    )
+    .unwrap();
+    let c = load(d.path()).unwrap().unwrap();
+    assert!(effective_strict_warnings(None, Some(&c)));
+    assert!(!effective_strict_warnings(Some(false), Some(&c)));
+    assert!(!effective_check_orphans(Some(&c)));
+    assert!(!effective_check_shutdown_leaks(Some(&c)));
+
+    let compiled = compile_gates(None, Some(&c)).unwrap();
+    assert_eq!(compiled.ignore_error_patterns.len(), 2);
+    assert_eq!(compiled.critical_warning_patterns.len(), 1);
+    assert!(compiled.strict_warnings);
+    assert!(!compiled.check_orphans);
+    assert!(!compiled.check_shutdown_leaks);
+
+    // Defaults when gates block is absent
+    assert!(!effective_strict_warnings(None, None));
+    assert!(effective_strict_warnings(Some(true), None));
+    assert!(effective_check_orphans(None));
+    assert!(effective_check_shutdown_leaks(None));
+
+    // Invalid regex fails on load
+    fs::write(
+        d.path().join("godot-bridge.json"),
+        r#"{"gates": {"ignore_error_patterns": ["[unclosed"]}}"#,
+    )
+    .unwrap();
+    let err = load(d.path()).unwrap_err();
+    assert!(err.contains("ignore_error_patterns"), "{err}");
+
+    fs::write(
+        d.path().join("godot-bridge.json"),
+        r#"{"gates": {"critical_warning_patterns": ["(bad"]}}"#,
+    )
+    .unwrap();
+    let err = load(d.path()).unwrap_err();
+    assert!(err.contains("critical_warning_patterns"), "{err}");
+
+    // Unknown field inside gates is rejected
+    fs::write(
+        d.path().join("godot-bridge.json"),
+        r#"{"gates": {"bogus_gate": true}}"#,
+    )
+    .unwrap();
+    let err = load(d.path()).unwrap_err();
+    assert!(err.contains("bogus_gate"), "{err}");
+
+    // Optional profile + budgets block parses cleanly and rejects unknown keys
+    fs::write(
+        d.path().join("godot-bridge.json"),
+        r#"{
+            "profile": {
+                "scene": "res://scenes/bench.tscn",
+                "render": true,
+                "unbounded": true,
+                "seed": 123,
+                "warmup_frames": 30,
+                "sample_frames": 120,
+                "budgets": {
+                    "frame_ms_p95": 16.6,
+                    "draw_calls_p95": 500,
+                    "max_orphan_nodes": 0
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    let c = load(d.path()).unwrap().unwrap();
+    let p = c.profile.as_ref().unwrap();
+    assert_eq!(p.scene.as_deref(), Some("res://scenes/bench.tscn"));
+    assert_eq!(p.seed, Some(123));
+    assert_eq!(p.budgets.as_ref().unwrap().frame_ms_p95, Some(16.6));
+
+    fs::write(
+        d.path().join("godot-bridge.json"),
+        r#"{"profile": {"budgets": {"unknown_budget": 1}}}"#,
+    )
+    .unwrap();
+    assert!(load(d.path()).unwrap_err().contains("unknown_budget"));
+}

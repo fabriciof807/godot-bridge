@@ -117,3 +117,25 @@ async fn spawn_error_is_io_error() {
     .await;
     assert!(r.is_err());
 }
+
+#[tokio::test]
+async fn captures_diagnostic_lines_even_before_200_line_tail() {
+    let script = "\
+echo 'SCRIPT ERROR: early failure' >&2; \
+echo '   at: foo (res://a.gd:10)' >&2; \
+i=1; while [ $i -le 300 ]; do echo \"noise $i\"; i=$((i+1)); done; \
+echo 'WARNING: ObjectDB instances leaked at exit.' >&2";
+    let out = run_with_timeout(&sh(script), Path::new("."), &[], &[], Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(out.output_tail.len(), 200);
+    assert!(!out.output_tail.iter().any(|l| l.contains("early failure")));
+    assert_eq!(
+        out.diagnostic_lines,
+        vec![
+            "SCRIPT ERROR: early failure".to_string(),
+            "   at: foo (res://a.gd:10)".to_string(),
+            "WARNING: ObjectDB instances leaked at exit.".to_string(),
+        ]
+    );
+}

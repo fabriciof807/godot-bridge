@@ -20,6 +20,7 @@ fn outcome(code: i32, tail: &[&str]) -> ProcOutcome {
         exit_code: Some(code),
         timed_out: false,
         output_tail: tail.iter().map(|s| s.to_string()).collect(),
+        diagnostic_lines: vec![],
         duration_ms: 77,
     }
 }

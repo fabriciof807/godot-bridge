@@ -1,12 +1,13 @@
 //! Godot side of `godot_run_tests`: manifest, command line, display pre-check and NDJSON events.
 
+use super::config::CompiledGates;
 use super::report::{
     normalize_engine_error, workspace_relative, Failure, FailureKind, Suite, SuiteResult,
     SuiteStatus,
 };
 use super::{Env, ProcOutcome};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 const RUNNER_SCENE: &str = "res://addons/godot_bridge/testing/runner.tscn";
@@ -35,6 +36,7 @@ fn suite_str(suite: Suite) -> &'static str {
 }
 
 /// Manifest consumed by the GDScript runner (`manifest.json`, sibling of `events.ndjson`).
+#[allow(clippy::too_many_arguments)]
 pub fn build_manifest(
     suite: Suite,
     mode: Mode,
@@ -43,6 +45,7 @@ pub fn build_manifest(
     filter: Option<&str>,
     fail_fast: bool,
     include_logs: bool,
+    check_orphans: bool,
 ) -> Value {
     let mut m = json!({
         "version": 1,
@@ -52,6 +55,7 @@ pub fn build_manifest(
         "files": files,
         "fail_fast": fail_fast,
         "include_logs": include_logs,
+        "check_orphans": check_orphans,
     });
     if let Some(f) = filter {
         m["filter"] = json!(f);
@@ -145,13 +149,96 @@ fn str_vec(v: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Converts the (possibly truncated) NDJSON stream into a `SuiteResult`.
+/// Converts the (possibly truncated) NDJSON stream into a `SuiteResult` using default gates.
 pub fn interpret_events(
     ndjson: &str,
     outcome: &ProcOutcome,
     suite: Suite,
     ws: &Path,
     project_dir: &Path,
+) -> SuiteResult {
+    interpret_events_with_gates(
+        ndjson,
+        outcome,
+        suite,
+        ws,
+        project_dir,
+        &CompiledGates::default(),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiagKind {
+    ShutdownLeak,
+    NonIgnorableError,
+    GenericError,
+    Warning,
+}
+
+fn classify_diag_line(line: &str) -> Option<(DiagKind, String)> {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with("at: ") {
+        return None;
+    }
+    if t.contains("ObjectDB instances leaked")
+        || t.contains("RID allocations")
+        || t.contains("Orphan StringName")
+        || t.contains("leaked at exit")
+        || t.contains("Leaked instance:")
+    {
+        return Some((DiagKind::ShutdownLeak, normalize_engine_error(t)));
+    }
+    if let Some(rest) = t.strip_prefix("SCRIPT ERROR:") {
+        return Some((DiagKind::NonIgnorableError, rest.trim().to_string()));
+    }
+    if let Some(rest) = t.strip_prefix("USER ERROR:") {
+        return Some((DiagKind::NonIgnorableError, rest.trim().to_string()));
+    }
+    if t.starts_with("Unhandled exception")
+        || t.starts_with("Unhandled Exception")
+        || (t.contains("Exception:") && (t.contains("System.") || t.contains("Godot.")))
+    {
+        return Some((DiagKind::NonIgnorableError, t.to_string()));
+    }
+    if let Some(rest) = t
+        .strip_prefix("ERROR:")
+        .or_else(|| t.strip_prefix("SHADER ERROR:"))
+    {
+        return Some((DiagKind::GenericError, rest.trim().to_string()));
+    }
+    if let Some(rest) = t
+        .strip_prefix("USER WARNING:")
+        .or_else(|| t.strip_prefix("WARNING:"))
+    {
+        return Some((DiagKind::Warning, rest.trim().to_string()));
+    }
+    let norm = normalize_engine_error(t);
+    if let Some(rest) = norm.strip_prefix("ERROR ") {
+        return Some((DiagKind::GenericError, rest.trim().to_string()));
+    }
+    if let Some(rest) = norm.strip_prefix("WARNING ") {
+        return Some((DiagKind::Warning, rest.trim().to_string()));
+    }
+    None
+}
+
+fn warning_triggers_gate(msg: &str, gates: &CompiledGates) -> bool {
+    gates.strict_warnings
+        || gates
+            .critical_warning_patterns
+            .iter()
+            .any(|re| re.is_match(msg))
+}
+
+/// Converts the (possibly truncated) NDJSON stream into a `SuiteResult`, applying the
+/// stdout/stderr log, warning, and shutdown-leak gates.
+pub fn interpret_events_with_gates(
+    ndjson: &str,
+    outcome: &ProcOutcome,
+    suite: Suite,
+    ws: &Path,
+    project_dir: &Path,
+    gates: &CompiledGates,
 ) -> SuiteResult {
     let mut discovered = None;
     let mut matched = None;
@@ -161,6 +248,8 @@ pub fn interpret_events(
     let mut in_flight: Option<String> = None;
     let (mut passed, mut failed, mut skipped, mut finished) = (0u32, 0u32, 0u32, 0u32);
     let mut failures: Vec<Failure> = vec![];
+    let mut reported_errors: HashSet<String> = HashSet::new();
+    let mut reported_warnings: HashSet<String> = HashSet::new();
 
     for line in ndjson.lines() {
         let Ok(ev) = serde_json::from_str::<Value>(line) else {
@@ -179,15 +268,19 @@ pub fn interpret_events(
             Some("file_error") => {
                 let file = ev.get("file").and_then(Value::as_str).unwrap_or("");
                 let rel = workspace_relative(file, ws, project_dir);
+                let msg = ev
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if !msg.is_empty() {
+                    reported_errors.insert(msg.clone());
+                }
                 failures.push(Failure {
                     suite,
                     kind: FailureKind::CompileError,
                     test: None,
-                    message: ev
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .into(),
+                    message: msg,
                     file: Some(rel.clone()),
                     line: ev.get("line").and_then(Value::as_u64).map(|n| n as u32),
                     engine_errors: vec![],
@@ -208,13 +301,49 @@ pub fn interpret_events(
                 if in_flight.as_deref() == Some(id) {
                     in_flight = None;
                 }
+                let raw_warnings = str_vec(&ev, "warnings");
                 match ev.get("status").and_then(Value::as_str) {
-                    Some("passed") => passed += 1,
+                    Some("passed") => {
+                        let gated_warnings: Vec<String> = raw_warnings
+                            .into_iter()
+                            .filter(|w| warning_triggers_gate(w, gates))
+                            .collect();
+                        if gated_warnings.is_empty() {
+                            passed += 1;
+                        } else {
+                            failed += 1;
+                            for w in &gated_warnings {
+                                reported_warnings.insert(w.trim().to_string());
+                            }
+                            let file = ev
+                                .get("file")
+                                .and_then(Value::as_str)
+                                .unwrap_or_else(|| id_file(id));
+                            let rel = workspace_relative(file, ws, project_dir);
+                            failures.push(Failure {
+                                suite,
+                                kind: FailureKind::Warning,
+                                test: Some(rel_id(id, ws, project_dir)),
+                                message: gated_warnings[0].clone(),
+                                file: Some(rel.clone()),
+                                line: None,
+                                engine_errors: gated_warnings
+                                    .iter()
+                                    .map(|w| normalize_engine_error(w))
+                                    .collect(),
+                                logs: str_vec(&ev, "logs"),
+                                stack: vec![],
+                                sort_key: (rel, indexes.get(id).copied().unwrap_or(0)),
+                            });
+                        }
+                    }
                     Some("skipped") => skipped += 1,
                     _ => {
                         failed += 1;
                         let kind = match ev.get("kind").and_then(Value::as_str) {
                             Some("engine_error") => FailureKind::EngineError,
+                            Some("leak") => FailureKind::Leak,
+                            Some("warning") => FailureKind::Warning,
                             _ => FailureKind::Assertion,
                         };
                         let file = ev
@@ -222,18 +351,26 @@ pub fn interpret_events(
                             .and_then(Value::as_str)
                             .unwrap_or_else(|| id_file(id));
                         let rel = workspace_relative(file, ws, project_dir);
+                        let raw_engine_errors = str_vec(&ev, "engine_errors");
+                        for e in &raw_engine_errors {
+                            reported_errors.insert(e.trim().to_string());
+                        }
+                        let msg = ev
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if !msg.is_empty() && kind == FailureKind::EngineError {
+                            reported_errors.insert(msg.trim().to_string());
+                        }
                         failures.push(Failure {
                             suite,
                             kind,
                             test: Some(rel_id(id, ws, project_dir)),
-                            message: ev
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .into(),
+                            message: msg,
                             file: Some(rel.clone()),
                             line: ev.get("line").and_then(Value::as_u64).map(|n| n as u32),
-                            engine_errors: str_vec(&ev, "engine_errors")
+                            engine_errors: raw_engine_errors
                                 .iter()
                                 .map(|e| normalize_engine_error(e))
                                 .collect(),
@@ -315,6 +452,18 @@ pub fn interpret_events(
             stack: vec![],
             sort_key: key,
         });
+    } else {
+        apply_output_gates(
+            outcome,
+            suite,
+            gates,
+            &reported_errors,
+            &reported_warnings,
+            &mut failures,
+        );
+        if !failures.is_empty() {
+            status = SuiteStatus::Failed;
+        }
     }
 
     let counted = passed + failed + skipped;
@@ -330,5 +479,112 @@ pub fn interpret_events(
         failures,
         discovered,
         matched,
+    }
+}
+
+fn already_reported(msg: &str, seen: &HashSet<String>) -> bool {
+    if seen.contains(msg) {
+        return true;
+    }
+    seen.iter()
+        .any(|s| !s.is_empty() && (msg.contains(s.as_str()) || s.contains(msg)))
+}
+
+fn apply_output_gates(
+    outcome: &ProcOutcome,
+    suite: Suite,
+    gates: &CompiledGates,
+    reported_errors: &HashSet<String>,
+    reported_warnings: &HashSet<String>,
+    failures: &mut Vec<Failure>,
+) {
+    let lines = if !outcome.diagnostic_lines.is_empty() {
+        &outcome.diagnostic_lines
+    } else {
+        &outcome.output_tail
+    };
+
+    let mut leak_lines: Vec<String> = Vec::new();
+    let mut error_lines: Vec<String> = Vec::new();
+    let mut warning_lines: Vec<String> = Vec::new();
+
+    for raw in lines {
+        let Some((kind, msg)) = classify_diag_line(raw) else {
+            continue;
+        };
+        match kind {
+            DiagKind::ShutdownLeak => {
+                if gates.check_shutdown_leaks {
+                    leak_lines.push(msg);
+                }
+            }
+            DiagKind::NonIgnorableError => {
+                if !already_reported(&msg, reported_errors) {
+                    error_lines.push(normalize_engine_error(raw));
+                }
+            }
+            DiagKind::GenericError => {
+                let ignored = gates
+                    .ignore_error_patterns
+                    .iter()
+                    .any(|re| re.is_match(raw) || re.is_match(&msg));
+                if !ignored && !already_reported(&msg, reported_errors) {
+                    error_lines.push(normalize_engine_error(raw));
+                }
+            }
+            DiagKind::Warning => {
+                if warning_triggers_gate(raw, gates)
+                    && !already_reported(&msg, reported_warnings)
+                {
+                    warning_lines.push(normalize_engine_error(raw));
+                }
+            }
+        }
+    }
+
+    if !error_lines.is_empty() {
+        let msg = error_lines[0].clone();
+        failures.push(Failure {
+            suite,
+            kind: FailureKind::EngineError,
+            test: None,
+            message: format!("engine error in process output: {msg}"),
+            file: None,
+            line: None,
+            engine_errors: error_lines,
+            logs: vec![],
+            stack: vec![],
+            sort_key: (String::new(), u32::MAX - 2),
+        });
+    }
+    if !warning_lines.is_empty() {
+        let msg = warning_lines[0].clone();
+        failures.push(Failure {
+            suite,
+            kind: FailureKind::Warning,
+            test: None,
+            message: format!("warning gate triggered: {msg}"),
+            file: None,
+            line: None,
+            engine_errors: warning_lines,
+            logs: vec![],
+            stack: vec![],
+            sort_key: (String::new(), u32::MAX - 1),
+        });
+    }
+    if !leak_lines.is_empty() {
+        let msg = leak_lines[0].clone();
+        failures.push(Failure {
+            suite,
+            kind: FailureKind::Leak,
+            test: None,
+            message: format!("shutdown leak detected: {msg}"),
+            file: None,
+            line: None,
+            engine_errors: leak_lines,
+            logs: vec![],
+            stack: vec![],
+            sort_key: (String::new(), u32::MAX),
+        });
     }
 }

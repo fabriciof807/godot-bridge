@@ -1,3 +1,5 @@
+use crate::checking::{self, CheckParams};
+use crate::profiling::{self, ProfileMode, ProfileParams};
 use crate::testing::{run, Env, RunParams};
 use crate::ws_client::{BridgeError, WsClient};
 use base64::Engine;
@@ -446,6 +448,10 @@ impl ToolRegistry {
                                 "type": "string",
                                 "enum": ["auto", "always", "never"],
                                 "description": "Whether to build .NET projects before testing (default: auto)"
+                            },
+                            "strict_warnings": {
+                                "type": "boolean",
+                                "description": "Fail on engine or script warnings (overrides gates.strict_warnings in godot-bridge.json)"
                             }
                         },
                         "additionalProperties": false
@@ -453,6 +459,100 @@ impl ToolRegistry {
                     wire_cmd: "",
                     post_process: None,
                     local: Some(local_run_tests),
+                },
+                ToolSpec {
+                    name: "godot_check",
+                    description: "Runs static integrity checks locally (.tscn/.tres/project.godot paths and UIDs, batch GDScript parse in one Godot process, optional C# build) and returns a compact JSON report. Works with the Godot editor closed.",
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "checks": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string",
+                                    "enum": ["resources", "gdscript", "csharp"]
+                                },
+                                "description": "Subset of checks to run (default: all three)"
+                            },
+                            "paths": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Restrict checks to these files or directories"
+                            },
+                            "build": {
+                                "type": "string",
+                                "enum": ["auto", "always", "never"],
+                                "description": "Whether to run dotnet build for C# projects (default: auto)"
+                            },
+                            "timeout_ms": {
+                                "type": "integer",
+                                "minimum": 1000,
+                                "description": "Timeout per external check process in milliseconds"
+                            }
+                        },
+                        "additionalProperties": false
+                    }),
+                    wire_cmd: "",
+                    post_process: None,
+                    local: Some(local_check),
+                },
+                ToolSpec {
+                    name: "godot_profile",
+                    description: "Runs a controlled smoke run or Performance/RenderingServer benchmark (mode='isolated' in a child process without editor, or mode='live' via RuntimeProbe) and returns a compact JSON report with percentiles, bottleneck classification, log/leak gates, and optional budget violations.",
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "mode": {
+                                "type": "string",
+                                "enum": ["isolated", "live"],
+                                "description": "'isolated' runs a scene in a child process (default); 'live' samples the currently running editor game"
+                            },
+                            "scene": {
+                                "type": "string",
+                                "description": "Target scene path (isolated mode; defaults to profile.scene or project.godot main_scene)"
+                            },
+                            "smoke_only": {
+                                "type": "boolean",
+                                "description": "Short smoke run with log/leak gates and bounded pacing (default: false)"
+                            },
+                            "render": {
+                                "type": "boolean",
+                                "description": "Run isolated Godot with rendering enabled instead of --headless (default: false)"
+                            },
+                            "unbounded": {
+                                "type": "boolean",
+                                "description": "Disable VSync and FPS cap for repeatable benchmarking (default: true unless smoke_only)"
+                            },
+                            "seed": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Fixed RNG seed for repeatable runs (default: 42)"
+                            },
+                            "warmup_frames": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Frames discarded before sampling (default: 60, or 10 in smoke_only)"
+                            },
+                            "sample_frames": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "description": "Frames sampled for statistics (default: 180, or 30 in smoke_only)"
+                            },
+                            "timeout_ms": {
+                                "type": "integer",
+                                "minimum": 1000,
+                                "description": "Overall timeout in milliseconds (default: 60000)"
+                            },
+                            "strict_warnings": {
+                                "type": "boolean",
+                                "description": "Fail on any engine/script warning (overrides gates.strict_warnings)"
+                            }
+                        },
+                        "additionalProperties": false
+                    }),
+                    wire_cmd: "",
+                    post_process: None,
+                    local: Some(local_profile),
                 },
             ],
         }
@@ -517,6 +617,47 @@ fn local_run_tests(ws: &mut WsClient, args: Value) -> LocalFuture<'_> {
             .map_err(|m| BridgeError::internal(m, None))?;
         let text = serde_json::to_string(&report).map_err(|e| {
             BridgeError::internal(format!("Failed to serialize test report: {e}"), None)
+        })?;
+        Ok(vec![ContentBlock::Text { text }])
+    })
+}
+
+fn local_check(ws: &mut WsClient, args: Value) -> LocalFuture<'_> {
+    Box::pin(async move {
+        let params =
+            CheckParams::from_json(&args).map_err(|m| BridgeError::invalid_params(m, None))?;
+        let editor = run::fetch_editor_info(ws)
+            .await
+            .map_err(|m| BridgeError::internal(m, None))?;
+        let report = checking::run_check(&params, &Env::from_process(), editor.as_ref())
+            .await
+            .map_err(|m| BridgeError::internal(m, None))?;
+        let text = serde_json::to_string(&report).map_err(|e| {
+            BridgeError::internal(format!("Failed to serialize check report: {e}"), None)
+        })?;
+        Ok(vec![ContentBlock::Text { text }])
+    })
+}
+
+fn local_profile(ws: &mut WsClient, args: Value) -> LocalFuture<'_> {
+    Box::pin(async move {
+        let params =
+            ProfileParams::from_json(&args).map_err(|m| BridgeError::invalid_params(m, None))?;
+        let env = Env::from_process();
+        let report = if params.mode == Some(ProfileMode::Live) {
+            profiling::run_profile(&params, &env, None, Some(ws))
+                .await
+                .map_err(|m| BridgeError::internal(m, None))?
+        } else {
+            let editor = run::fetch_editor_info(ws)
+                .await
+                .map_err(|m| BridgeError::internal(m, None))?;
+            profiling::run_profile(&params, &env, editor.as_ref(), None)
+                .await
+                .map_err(|m| BridgeError::internal(m, None))?
+        };
+        let text = serde_json::to_string(&report).map_err(|e| {
+            BridgeError::internal(format!("Failed to serialize profile report: {e}"), None)
         })?;
         Ok(vec![ContentBlock::Text { text }])
     })

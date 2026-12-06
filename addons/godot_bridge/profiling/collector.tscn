@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://addons/godot_bridge/profiling/collector.gd" id="1_collector"]
+
+[node name="GodotBridgeProfileCollector" type="Node"]
+script = ExtResource("1_collector")

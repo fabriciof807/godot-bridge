@@ -123,6 +123,19 @@ fn ok_rule() {
     let mut r = result(Suite::Dotnet, SuiteStatus::Passed, 3, 0);
     r.failures = vec![failure(Suite::Dotnet, FailureKind::Infra, "t", ("a", 0))];
     assert!(!finalize(SuiteSel::All, None, false, vec![r]).ok);
+
+    for kind in [
+        FailureKind::EngineError,
+        FailureKind::Leak,
+        FailureKind::Warning,
+    ] {
+        let mut r = result(Suite::Gdscript, SuiteStatus::Passed, 3, 0);
+        r.failures = vec![failure(Suite::Gdscript, kind, "t", ("a", 0))];
+        assert!(
+            !finalize(SuiteSel::All, None, false, vec![r]).ok,
+            "expected ok=false for {kind:?}"
+        );
+    }
 }
 
 #[test]
@@ -250,13 +263,14 @@ fn run_params_from_json() {
     let p = RunParams::from_json(&json!({
         "suite": "scene", "filter": "x", "paths": ["a"], "timeout_ms": 1000,
         "fail_fast": true, "include_logs": true, "render": true, "build": "never",
-        "project": "/p"
+        "strict_warnings": true, "project": "/p"
     }))
     .unwrap();
     assert_eq!(p.suite, SuiteSel::One(Suite::Scene));
     assert_eq!(p.build, Some(BuildMode::Never));
     assert_eq!(p.timeout_ms, Some(1000));
     assert_eq!(p.render, Some(true));
+    assert_eq!(p.strict_warnings, Some(true));
     assert!(RunParams::from_json(&json!({"bogus": 1})).is_err());
     assert!(RunParams::from_json(&json!({"timeout_ms": 999})).is_err());
     assert!(RunParams::from_json(&json!({"suite": "core"})).is_err());
